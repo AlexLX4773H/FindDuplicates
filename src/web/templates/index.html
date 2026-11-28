@@ -1619,6 +1619,37 @@
       toggleCreateJobForm(true);
     }
 
+    // Warns when typed directories do not exist on the server. Returns false if the user cancels.
+    async function confirmMissingJobPaths(paths, referencePaths) {
+      let data;
+      try {
+        const res = await fetch('/api/paths/check', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ paths, reference_paths: referencePaths })
+        });
+        if (!res.ok) return true;
+        data = await res.json();
+      } catch (err) {
+        return true;
+      }
+      const missingTargets = data.missing_paths || [];
+      const missingRefs = data.missing_reference_paths || [];
+      if (missingTargets.length === 0 && missingRefs.length === 0) return true;
+
+      let message = 'These directories were not found on the server (not mounted or misspelled):\n';
+      if (missingTargets.length) {
+        message += '\nTarget:\n' + missingTargets.map(p => '  ' + p).join('\n') + '\n';
+      }
+      if (missingRefs.length) {
+        message += '\nReference:\n' + missingRefs.map(p => '  ' + p).join('\n') + '\n';
+      }
+      message += '\nSave the job anyway?';
+      if (confirm(message)) return true;
+      document.getElementById(missingTargets.length ? 'jobPathsInput' : 'jobReferencePathsInput').focus();
+      return false;
+    }
+
     async function saveScanJob(andRun = false) {
       const editId = document.getElementById('editJobId').value;
       const name = document.getElementById('jobNameInput').value.trim();
@@ -1646,6 +1677,10 @@
       if (mode === 'reference' && reference_paths.length === 0) {
         alert('A reference job needs at least one reference directory.');
         document.getElementById('jobReferencePathsInput').focus();
+        return;
+      }
+
+      if (!(await confirmMissingJobPaths(paths, mode === 'reference' ? reference_paths : []))) {
         return;
       }
 

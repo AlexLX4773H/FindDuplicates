@@ -664,6 +664,36 @@ def discard_report(payload: Optional[DiscardReportPayload] = None):
 # SCAN JOBS API ENDPOINTS
 # =========================================================================
 
+class PathCheckPayload(BaseModel):
+    paths: List[str] = []
+    reference_paths: List[str] = []
+
+
+def _missing_directories(raw_paths: Optional[List[str]]) -> List[str]:
+    """Entries, as typed, that are not directories visible to the server."""
+    missing = []
+    for raw in raw_paths or []:
+        text = (raw or "").strip()
+        if not text:
+            continue
+        try:
+            found = normalize_path(text).is_dir()
+        except (OSError, RuntimeError, ValueError):
+            found = False
+        if not found:
+            missing.append(text)
+    return missing
+
+
+@app.post("/api/paths/check")
+def check_paths(payload: PathCheckPayload):
+    """Reports which target and reference directories do not exist on the server."""
+    return {
+        "missing_paths": _missing_directories(payload.paths),
+        "missing_reference_paths": _missing_directories(payload.reference_paths),
+    }
+
+
 @app.get("/api/jobs")
 def get_scan_jobs():
     """Returns all user-configured scan jobs."""
