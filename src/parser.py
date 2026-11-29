@@ -11,8 +11,8 @@ from src.models import ChapterItem, DoujinshiWork
 
 # Regex patterns for chapter extraction
 CHAPTER_PATTERNS = [
-    # "Vol. 1 Ch. 12.5", "Vol. 2 Ch. 10"
-    re.compile(r'(?:vol\.?\s*\d+\s+)?(?:chapter|ch\.?|c)\s*(\d+(?:\.\d+)?)', re.IGNORECASE),
+    # "Vol. 1 Ch. 12.5", "Vol. 2 Ch. 10". Not inside a word: "Match 1", "andyarc1995".
+    re.compile(r'(?:vol\.?\s*\d+\s+)?(?<![a-z])(?:chapter|ch\.?|c)\s*(\d+(?:\.\d+)?)', re.IGNORECASE),
     # "Episode 12", "Ep. 12"
     re.compile(r'(?:episode|ep\.?)\s*(\d+(?:\.\d+)?)', re.IGNORECASE),
     # Standalone number like "#12", "#01"
@@ -21,8 +21,18 @@ CHAPTER_PATTERNS = [
     re.compile(r'[-_]\s*(\d+(?:\.\d+)?)\s*(?:\[|\(|$)', re.IGNORECASE),
 ]
 
+# Names that never say "Chapter": "34", "21 Hoo and Kuu", "<Series Title> 10.1".
+# A number glued to a word or hyphen ("300-nen", "1st") is part of the title.
+_NUM = r'(\d+(?:\.\d+)?)(?![\w-])'
+LEADING_NUMBER = re.compile(r'^[\s_\-]*' + _NUM)
+STANDALONE_NUMBER = re.compile(r'(?<![\w.])' + _NUM)
+TRAILING_NUMBER = re.compile(r'(?:^|\s)(\d+(?:\.\d+)?)\s*$')
+VOLUME_MARKER = re.compile(r'\bvol(?:ume)?\.?\s*\d+(?:\.\d+)?', re.IGNORECASE)
+# "Part 2", "Special 6", "No. 8" count something other than the chapter.
+NUMBER_QUALIFIERS = {"part", "special", "extra", "omake", "bonus", "season", "side", "oneshot", "no"}
+
 VOLUME_PATTERN = re.compile(r'vol\.?\s*(\d+(?:\.\d+)?)', re.IGNORECASE)
-HEX_HASH_PATTERN = re.compile(r'_([0-9a-f]{6})$', re.IGNORECASE)
+HEX_HASH_PATTERN = re.compile(r'_([0-9a-f]{6})(?:_tmp)?$', re.IGNORECASE)
 
 PARTIAL_KEYWORDS = ["incomplete", "sample", "preview", "partial", "missing", "tbr"]
 SPECIAL_KEYWORDS = ["omake", "extra", "prologue", "epilogue", "special", "side story", "oneshot"]
@@ -64,10 +74,50 @@ def extract_group(text: str) -> Optional[str]:
     return None
 
 
-def extract_chapter_number(name: str) -> Optional[float]:
-    """Extracts numeric chapter value (handles floats for sub-chapters e.g., 20.1)."""
+def _strip_series_prefix(name: str, series_name: str) -> Tuple[str, bool]:
+    """
+    Drops the series title from the front of a chapter name, ignoring case and
+    punctuation ("I've Got..." against folder "Ive Got...", "300-nen," against "300 nen").
+    Returns the rest of the name and whether a prefix was removed.
+    """
+    key = re.sub(r'[^0-9a-z]', '', clean_series_name(series_name).lower()) if series_name else ""
+    if len(key) < 3:
+        return name, False
+    matched = i = 0
+    while i < len(name) and matched < len(key):
+        ch = name[i].lower()
+        if ch.isascii() and ch.isalnum():
+            if ch != key[matched]:
+                return name, False
+            matched += 1
+        i += 1
+    if matched < len(key) or (i < len(name) and name[i].isascii() and name[i].isalnum()):
+        return name, False
+    return name[i:], True
+
+
+def _after_qualifier(text: str, start: int) -> bool:
+    """True when the word right before position `start` is e.g. 'Part' or 'Special'."""
+    m = re.search(r'([a-z]+)[^a-z0-9]*$', text[:start], re.IGNORECASE)
+    return bool(m) and m.group(1).lower() in NUMBER_QUALIFIERS
+
+
+def extract_chapter_number(name: str, series_name: str = "") -> Optional[float]:
+    """
+    Extracts numeric chapter value (handles floats for sub-chapters e.g., 20.1).
+    Tried in order: a leading number ("34", "21 Hoo and Kuu"), the explicit
+    patterns ("Ch. 12", "Episode 3"), then a number after the series title
+    ("<Series> 10.1", "<Series> 11 Subtitle").
+    """
     # Strip hex hash first so it doesn't confuse numbers
     cleaned, _ = strip_hex_hash(name)
+
+    # A leading number is the chapter, unless it belongs to a group prefix ("77 Scans_Ch.5").
+    if not extract_group(cleaned):
+        match = LEADING_NUMBER.search(cleaned)
+        if match:
+            return float(match.group(1))
+
     for pattern in CHAPTER_PATTERNS:
         match = pattern.search(cleaned)
         if match:
@@ -75,6 +125,21 @@ def extract_chapter_number(name: str) -> Optional[float]:
                 return float(match.group(1))
             except ValueError:
                 continue
+
+    rest, had_series = _strip_series_prefix(cleaned, series_name)
+    rest = VOLUME_MARKER.sub(" ", rest)
+    match = LEADING_NUMBER.search(rest)
+    if match:
+        return float(match.group(1))
+    if had_series:
+        # Folder names are often a shortened title: the first free number after it is the chapter.
+        for match in STANDALONE_NUMBER.finditer(rest):
+            if not _after_qualifier(rest, match.start()):
+                return float(match.group(1))
+    else:
+        match = TRAILING_NUMBER.search(rest)
+        if match and not _after_qualifier(rest, match.start(1)):
+            return float(match.group(1))
     return None
 
 
@@ -135,7 +200,7 @@ def parse_manga_chapter_name(raw_name: str, series_name: str = "", file_path: st
     """Creates a structured ChapterItem from a folder or archive name."""
     parse_name = strip_archive_suffix(raw_name)
     cleaned_name, hash_id = strip_hex_hash(parse_name)
-    ch_num = extract_chapter_number(cleaned_name)
+    ch_num = extract_chapter_number(cleaned_name, series_name)
     vol_num = extract_volume_number(cleaned_name)
     group = extract_group(parse_name)
     is_part = is_marked_partial(parse_name)

@@ -171,31 +171,31 @@ def test_shared_sample_pages_are_not_a_match():
         assert retain_visual_matches([group]) == []
 
 
-def test_eighty_percent_threshold():
+def test_sixty_percent_threshold():
     with tempfile.TemporaryDirectory() as tmp:
         root = Path(tmp)
         base = root / "base"
-        eight = root / "eight_shared"
-        seven = root / "seven_shared"
+        six = root / "six_shared"
+        five = root / "five_shared"
         _work(base, list(range(10)))
-        _work(eight, list(range(8)) + [300, 301])
-        _work(seven, list(range(7)) + [400, 401, 402])
+        _work(six, list(range(6)) + [300, 301, 302, 303])
+        _work(five, list(range(5)) + [400, 401, 402, 403, 404])
 
-        match, _dist, expl = verify_chapter_similarity(str(base), str(eight))
+        match, _dist, expl = verify_chapter_similarity(str(base), str(six))
         assert match, expl
-        assert "8/10 pages match (80%)" in expl, expl
+        assert "6/10 pages match (60%)" in expl, expl
 
-        no_match, _dist, expl_bad = verify_chapter_similarity(str(base), str(seven))
+        no_match, _dist, expl_bad = verify_chapter_similarity(str(base), str(five))
         assert not no_match, expl_bad
 
         items = [
             _doujin_item("base", base, 10),
-            _doujin_item("eight", eight, 10),
-            _doujin_item("seven", seven, 10),
+            _doujin_item("six", six, 10),
+            _doujin_item("five", five, 10),
         ]
         groups = detect_visual_duplicates(items, target_type="doujinshi")
         assert len(groups) == 1, groups
-        assert {it["raw_name"] for it in groups[0].items} == {"base", "eight"}
+        assert {it["raw_name"] for it in groups[0].items} == {"base", "six"}
         assert "pages match" in groups[0].recommendation
 
 
@@ -204,16 +204,16 @@ def test_extra_pages_lower_the_ratio():
         root = Path(tmp)
         base = root / "base"
         plus_two = root / "plus_two_credits"
-        plus_six = root / "plus_six_omake"
+        plus_many = root / "plus_fourteen_omake"
         _work(base, list(range(20)))
         _work(plus_two, list(range(20)) + [500, 501])
-        _work(plus_six, list(range(20)) + list(range(600, 606)))
+        _work(plus_many, list(range(20)) + list(range(600, 614)))
 
         match, _dist, expl = verify_chapter_similarity(str(base), str(plus_two))
         assert match, expl  # 20/22 = 91%
 
-        no_match, _dist, expl_bad = verify_chapter_similarity(str(base), str(plus_six))
-        assert not no_match, expl_bad  # 20/26 = 77%
+        no_match, _dist, expl_bad = verify_chapter_similarity(str(base), str(plus_many))
+        assert not no_match, expl_bad  # 20/34 = 59%
 
 
 if __name__ == "__main__":
@@ -221,6 +221,6 @@ if __name__ == "__main__":
     test_visual_similarity_ignores_chapter_names()
     test_exact_hash_rejects_reencoded_images()
     test_shared_sample_pages_are_not_a_match()
-    test_eighty_percent_threshold()
+    test_sixty_percent_threshold()
     test_extra_pages_lower_the_ratio()
     print("ok")

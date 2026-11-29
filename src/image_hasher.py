@@ -27,7 +27,7 @@ IMAGE_EXTENSIONS = {".jpg", ".jpeg", ".png", ".webp", ".avif", ".bmp"}
 PAGE_HAMMING_THRESHOLD = 12
 # Two releases are duplicates only when this share of pages match, counted
 # against the release with more pages.
-MIN_PAGE_MATCH_RATIO = 0.80
+MIN_PAGE_MATCH_RATIO = 0.60
 
 
 def is_image_file(name: str) -> bool:
@@ -197,7 +197,7 @@ _NO_DEPS = "imagehash/Pillow libraries not installed"
 
 
 def _required_matches(total: int, min_ratio: float = MIN_PAGE_MATCH_RATIO) -> int:
-    """Fewest matching pages that reach min_ratio of total, e.g. 8 of 10 at 80%."""
+    """Fewest matching pages that reach min_ratio of total, e.g. 6 of 10 at 60%."""
     return max(1, math.ceil(min_ratio * total - 1e-9))
 
 
@@ -335,7 +335,7 @@ def verify_chapter_similarity(path_a: str, path_b: str, threshold: int = PAGE_HA
     """
     Compare every page of two chapters or works.
     A page matches when its dHash is within threshold bits, which tolerates rescans.
-    Duplicate only when at least 80% of pages match, counted against the longer
+    Duplicate only when at least 60% of pages match, counted against the longer
     release, so a shared cover, credits or end page never makes a match.
     Page hashes come from the cache when the files are unchanged.
     Returns: (is_duplicate, hamming_distance, explanation)
