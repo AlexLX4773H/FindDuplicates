@@ -110,6 +110,37 @@ def test_image_mode_half_chapter_checks_report_progress_and_can_stop():
     assert quiet == []
 
 
+def test_low_page_count_card_lists_the_companion_release():
+    """A short release is shown next to the longer release it was compared with."""
+    def release(name, pages):
+        return ChapterItem(raw_name=name, series_name="Stepmother Friends", chapter_num=46.0, chapter_raw="46",
+                           page_count=pages, file_path=f"/lib/Stepmother Friends/{name}", is_archive=True)
+
+    chapters = [
+        release("Chapter 46 - V2 - Magicmanscan_db89ec.cbz", 5),
+        release("Chapter 46_a1b2c3.cbz", 10),
+        release("Chapter 46 - preview cut_d4e5f6.cbz", 4),
+    ]
+    issues = [i for i in detect_manga_partials(chapters) if i.issue_type == "low_page_count"]
+    assert len(issues) == 1, [i.description for i in issues]
+    items = issues[0].affected_items
+    assert [it["raw_name"] for it in items] == [
+        "Chapter 46_a1b2c3.cbz",
+        "Chapter 46 - V2 - Magicmanscan_db89ec.cbz",
+        "Chapter 46 - preview cut_d4e5f6.cbz",
+    ]
+    assert [it["partial_role"] for it in items] == ["full", "short", "short"]
+    assert "Chapter 46_a1b2c3.cbz" in issues[0].description
+
+    single = [i for i in detect_manga_partials(chapters[:2]) if i.issue_type == "low_page_count"]
+    assert len(single) == 1
+    assert single[0].description == (
+        "Chapter 'Chapter 46 - V2 - Magicmanscan_db89ec.cbz' has only 5 pages, "
+        "while companion release 'Chapter 46_a1b2c3.cbz' has 10 pages."
+    )
+    assert [it["partial_role"] for it in single[0].affected_items] == ["full", "short"]
+
+
 def test_manga_exclusion_list():
     print("[TEST 3] Verifying Manga Exclusion List in Scan Jobs...")
     # Create a job with excluded manga

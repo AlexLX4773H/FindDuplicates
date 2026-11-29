@@ -249,25 +249,46 @@ def detect_manga_partials(
                 )
             )
 
-        # 3. Low page count ratio compared to duplicate releases
+        # 3. Low page count ratio compared to duplicate releases.
+        # One card per chapter: the longest release first, so the short ones can be compared with it.
         for ch_num, ch_list in num_to_ch.items():
             if len(ch_list) > 1:
                 max_pages = max(c.page_count for c in ch_list)
                 if max_pages >= 10:
-                    for c in ch_list:
-                        if c.page_count > 0 and (c.page_count / max_pages) < min_page_ratio:
-                            issues.append(
-                                PartialIssue(
-                                    issue_id=f"part_{uuid.uuid4().hex[:8]}",
-                                    series_name=series_display,
-                                    issue_type="low_page_count",
-                                    description=(
-                                        f"Chapter '{c.raw_name}' has only {c.page_count} pages, "
-                                        f"while companion release has {max_pages} pages."
-                                    ),
-                                    affected_items=[c.to_dict()]
-                                )
-                            )
+                    short = [c for c in ch_list if c.page_count > 0 and (c.page_count / max_pages) < min_page_ratio]
+                    if not short:
+                        continue
+                    short_ids = {id(c) for c in short}
+                    others = sorted((c for c in ch_list if id(c) not in short_ids), key=lambda c: -c.page_count)
+                    companion = others[0]
+                    if len(short) == 1:
+                        description = (
+                            f"Chapter '{short[0].raw_name}' has only {short[0].page_count} pages, "
+                            f"while companion release '{companion.raw_name}' has {max_pages} pages."
+                        )
+                    else:
+                        listed = ", ".join(f"'{c.raw_name}' ({c.page_count} pages)" for c in short)
+                        description = (
+                            f"Chapters {listed} have far fewer pages than companion release "
+                            f"'{companion.raw_name}' ({max_pages} pages)."
+                        )
+                    affected = []
+                    for c in others + short:
+                        item = c.to_dict()
+                        if id(c) in short_ids:
+                            item["partial_role"] = "short"
+                        elif c.page_count == max_pages:
+                            item["partial_role"] = "full"
+                        affected.append(item)
+                    issues.append(
+                        PartialIssue(
+                            issue_id=f"part_{uuid.uuid4().hex[:8]}",
+                            series_name=series_display,
+                            issue_type="low_page_count",
+                            description=description,
+                            affected_items=affected,
+                        )
+                    )
 
     return issues
 
