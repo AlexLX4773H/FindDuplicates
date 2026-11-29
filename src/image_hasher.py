@@ -6,6 +6,7 @@ loose image folders or streamed from .cbz / .zip archive headers without full ex
 
 import hashlib
 import os
+import re
 import zipfile
 from io import BytesIO
 from pathlib import Path
@@ -25,6 +26,11 @@ def is_image_file(name: str) -> bool:
     return Path(name).suffix.lower() in IMAGE_EXTENSIONS and not Path(name).name.startswith("._")
 
 
+def _natural_key(name: str) -> List[Any]:
+    """Page order by number, so '2.jpg' comes before '10.jpg' and matches '002.jpg'."""
+    return [int(part) if part.isdigit() else part.lower() for part in re.split(r"(\d+)", name)]
+
+
 def get_images_in_folder(folder_path: Path) -> List[Path]:
     """Lists sorted image paths inside a folder."""
     images = []
@@ -36,7 +42,7 @@ def get_images_in_folder(folder_path: Path) -> List[Path]:
                         images.append(Path(entry.path))
     except (PermissionError, OSError):
         pass
-    return sorted(images, key=lambda p: p.name.lower())
+    return sorted(images, key=lambda p: _natural_key(p.name))
 
 
 def get_images_in_archive(archive_path: Path) -> List[str]:
@@ -49,7 +55,7 @@ def get_images_in_archive(archive_path: Path) -> List[str]:
                     images.append(name)
     except (zipfile.BadZipFile, OSError, PermissionError):
         pass
-    return sorted(images, key=lambda n: n.lower())
+    return sorted(images, key=_natural_key)
 
 
 def load_image_bytes(item_path: str, sub_index: int = 0) -> Optional[Tuple[bytes, Tuple[int, int]]]:
@@ -65,7 +71,7 @@ def load_image_bytes(item_path: str, sub_index: int = 0) -> Optional[Tuple[bytes
         try:
             with zipfile.ZipFile(p, 'r') as z:
                 img_names = [n for n in z.namelist() if is_image_file(n) and not n.startswith('__MACOSX')]
-                img_names = sorted(img_names, key=lambda n: n.lower())
+                img_names = sorted(img_names, key=_natural_key)
                 if img_names and sub_index < len(img_names):
                     target_name = img_names[sub_index]
                     data = z.read(target_name)

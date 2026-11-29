@@ -121,17 +121,28 @@ def clean_series_name(name: str) -> str:
     return " ".join(cleaned.split()).strip()
 
 
+ARCHIVE_SUFFIXES = (".cbz", ".zip", ".cbr", ".rar")
+
+
+def strip_archive_suffix(name: str) -> str:
+    """'Title - 012.cbz' -> 'Title - 012'. Patterns anchored at the end need the bare name."""
+    if name.lower().endswith(ARCHIVE_SUFFIXES):
+        return name[: name.rfind(".")]
+    return name
+
+
 def parse_manga_chapter_name(raw_name: str, series_name: str = "", file_path: str = "") -> ChapterItem:
     """Creates a structured ChapterItem from a folder or archive name."""
-    cleaned_name, hash_id = strip_hex_hash(raw_name)
+    parse_name = strip_archive_suffix(raw_name)
+    cleaned_name, hash_id = strip_hex_hash(parse_name)
     ch_num = extract_chapter_number(cleaned_name)
     vol_num = extract_volume_number(cleaned_name)
-    group = extract_group(raw_name)
-    is_part = is_marked_partial(raw_name)
-    is_spec = is_marked_special(raw_name)
-    is_fix = is_marked_fixed(raw_name)
-    is_high_q = is_marked_hq(raw_name)
-    is_v2 = "[v2]" in raw_name.lower() or " v2" in raw_name.lower()
+    group = extract_group(parse_name)
+    is_part = is_marked_partial(parse_name)
+    is_spec = is_marked_special(parse_name)
+    is_fix = is_marked_fixed(parse_name)
+    is_high_q = is_marked_hq(parse_name)
+    is_v2 = "[v2]" in parse_name.lower() or " v2" in parse_name.lower()
 
     return ChapterItem(
         raw_name=raw_name,
@@ -147,7 +158,7 @@ def parse_manga_chapter_name(raw_name: str, series_name: str = "", file_path: st
         is_hq=is_high_q,
         is_version_upgrade=is_v2,
         file_path=file_path,
-        is_archive=file_path.lower().endswith(('.cbz', '.zip', '.cbr', '.rar'))
+        is_archive=file_path.lower().endswith(ARCHIVE_SUFFIXES)
     )
 
 

@@ -279,8 +279,15 @@ class ScanJobManager:
             return True
         return False
 
-    def update_job_run_status(self, job_id: str, status: str, report_file: Optional[str] = None, duplicates_count: int = 0) -> None:
-        """Updates the run status and last report for a job."""
+    def update_job_run_status(
+        self,
+        job_id: str,
+        status: str,
+        report_file: Optional[str] = None,
+        duplicates_count: int = 0,
+        duration_seconds: Optional[float] = None,
+    ) -> None:
+        """Updates the run status, last report, and last run duration for a job."""
         jobs = self.list_jobs()
         for j in jobs:
             if j.get("id") == job_id:
@@ -289,6 +296,8 @@ class ScanJobManager:
                 if report_file:
                     j["last_report_file"] = report_file
                 j["last_duplicates_count"] = duplicates_count
+                if duration_seconds is not None:
+                    j["last_duration_seconds"] = duration_seconds
                 break
         self._save_all(jobs)
 

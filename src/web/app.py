@@ -100,6 +100,7 @@ def _cached_report_meta(path: Path) -> Dict[str, Any]:
         "created_at": None,
         "target": None,
         "mode": None,
+        "duration_seconds": None,
     }
     try:
         with open(path, "r", encoding="utf-8") as jf:
@@ -116,6 +117,7 @@ def _cached_report_meta(path: Path) -> Dict[str, Any]:
         meta["created_at"] = file_meta.get("created_at") or jdata.get("generated_at")
         meta["target"] = file_meta.get("target")
         meta["mode"] = file_meta.get("mode")
+        meta["duration_seconds"] = file_meta.get("duration_seconds")
     except Exception:
         pass
     _REPORT_META_CACHE[key] = (token, meta)
@@ -216,7 +218,7 @@ def _init_run_history_from_reports():
                     "total_scanned": meta.get("total_scanned", 0),
                     "duplicates_count": meta.get("duplicates_count", 0),
                     "partials_count": meta.get("partials_count", 0),
-                    "duration_seconds": 1.5,
+                    "duration_seconds": meta.get("duration_seconds"),
                     "report_file": f.name,
                     "status": "completed"
                 })
@@ -466,13 +468,18 @@ def list_reports():
             job_name = meta.get("job_name")
             job_id = meta.get("job_id")
             created_at = meta.get("created_at")
+            duration_seconds = meta.get("duration_seconds")
 
-            # Fallback for job_name if not in report metadata
-            if not job_name:
+            # Reports written before durations were stored: use this session's run history
+            if not job_name or duration_seconds is None:
                 for r in STATE.get("run_history", []):
-                    if r.get("report_file") == f.name and r.get("job_name"):
+                    if r.get("report_file") != f.name:
+                        continue
+                    if not job_name and r.get("job_name"):
                         job_name = r.get("job_name")
-                        break
+                    if duration_seconds is None and r.get("duration_seconds") is not None:
+                        duration_seconds = r.get("duration_seconds")
+                    break
             if not job_name:
                 fname_lower = f.name.lower()
                 if "manga" in fname_lower:
@@ -501,6 +508,7 @@ def list_reports():
                 "path": str(f),
                 "modified": datetime.fromtimestamp(f.stat().st_mtime).isoformat(),
                 "created_at": created_at,
+                "duration_seconds": duration_seconds,
                 "job_name": job_name,
                 "job_id": job_id,
                 "size_bytes": f.stat().st_size,
@@ -1201,6 +1209,13 @@ def _run_background_scan(target: str, mode: str, paths: Optional[List[str]], man
                 )
                 STATE["doujinshi_duplicates"] = []
             else:
+                unnumbered = [c for c in chapters if c.chapter_num is None]
+                if unnumbered:
+                    examples = ", ".join(f"'{c.raw_name}'" for c in unnumbered[:3])
+                    add_scan_log(
+                        f"{len(unnumbered)} chapters have no chapter number in their name and were not compared (e.g. {examples}).",
+                        "WARN",
+                    )
                 add_scan_log(f"Running intra-series duplicate detector on {len(chapters)} manga chapters...", "INFO")
                 dupes = detect_manga_duplicates(chapters)
                 parts = detect_manga_partials(chapters, check_mode=mode)
@@ -1294,10 +1309,14 @@ def _run_background_scan(target: str, mode: str, paths: Optional[List[str]], man
 
         effective_job_name = job_name or f"Manual {target.capitalize()} Scan"
         scanned_roots = v_targets if target == "video" else (m_targets + d_targets)
+        finished_at = datetime.now()
+        elapsed = round((finished_at - start_time).total_seconds(), 2)
         report_meta = {
             "job_id": job_id or "manual",
             "job_name": effective_job_name,
-            "created_at": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
+            "created_at": finished_at.strftime("%Y-%m-%d %H:%M:%S"),
+            "started_at": start_time.strftime("%Y-%m-%d %H:%M:%S"),
+            "duration_seconds": elapsed,
             "target": target,
             "mode": mode,
             "paths": [str(p) for p in scanned_roots],
@@ -1317,13 +1336,18 @@ def _run_background_scan(target: str, mode: str, paths: Optional[List[str]], man
 
         add_scan_log(f"Saved {primary_rep_json}, {primary_rep_csv}, and {primary_rep_html}", "SUCCESS")
 
-        elapsed = round((datetime.now() - start_time).total_seconds(), 2)
         STATE["last_scan_time"] = datetime.now().isoformat()
         STATE["loaded_report_name"] = primary_rep_json
 
         if job_id:
             gap_count = len(all_parts) if mode == "missing" else len(all_dupes)
-            job_manager.update_job_run_status(job_id, status="completed", report_file=primary_rep_json, duplicates_count=gap_count)
+            job_manager.update_job_run_status(
+                job_id,
+                status="completed",
+                report_file=primary_rep_json,
+                duplicates_count=gap_count,
+                duration_seconds=elapsed,
+            )
 
         record_run_history(
             target=target,

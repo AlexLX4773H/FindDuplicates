@@ -1308,6 +1308,7 @@
               card.className = 'report-card' + (isActive ? ' is-active' : '');
               const dateStr = r.created_at || (r.modified ? r.modified.replace('T', ' ').slice(0, 19) : '');
               const sizeKb = (r.size_bytes / 1024).toFixed(1);
+              const scanTime = formatElapsed(r.duration_seconds);
 
               card.innerHTML = `
                 <div>
@@ -1321,6 +1322,7 @@
                     <span class="truncate" title="${escapeHtml(r.job_name || 'Manual Scan')}">${escapeHtml(r.job_name || 'Manual Deduplication Scan')}</span>
                   </div>
                   <div class="mono muted">Created: ${escapeHtml(dateStr)}</div>
+                  ${scanTime ? `<div class="mono muted" title="Time taken to scan and create this report">Scan time: ${scanTime}</div>` : ''}
                   <div class="chip-row">
                     <span class="chip chip-rose">${r.duplicates_count} duplicate groups</span>
                     ${r.partials_count > 0 ? `<span class="chip chip-archive">${r.partials_count} partials</span>` : ''}
@@ -1381,7 +1383,7 @@
                       <span class="chip">${escapeHtml(run.mode || '')}</span>
                       <span class="mono muted">${escapeHtml(run.timestamp || '')}</span>
                     </div>
-                    <div class="hint">Scanned ${run.total_scanned} items · ${run.mode === 'missing' ? `${run.partials_count || 0} series with gaps` : `${run.duplicates_count} duplicate groups${run.partials_count > 0 ? ` · ${run.partials_count} partials` : ''}`} · ${run.duration_seconds}s</div>
+                    <div class="hint">Scanned ${run.total_scanned} items · ${run.mode === 'missing' ? `${run.partials_count || 0} series with gaps` : `${run.duplicates_count} duplicate groups${run.partials_count > 0 ? ` · ${run.partials_count} partials` : ''}`}${formatElapsed(run.duration_seconds) ? ` · ${formatElapsed(run.duration_seconds)}` : ''}</div>
                   </div>
                 </div>
                 ${actions}
@@ -1450,6 +1452,7 @@
           `).join('');
 
           const liveJob = isScanning && activeScanInfo && activeScanInfo.job_id === job.id;
+          const lastDuration = (!liveJob && job.last_status === 'completed') ? formatElapsed(job.last_duration_seconds) : '';
           let statusBadge = '<span class="hint">Never executed</span>';
           if (liveJob) {
             statusBadge = '<span class="text-gold scanning-pulse">Running now...</span>';
@@ -1499,6 +1502,7 @@
                 <div>${statusBadge}</div>
                 <div class="mono muted">${job.last_run ? `Last run: ${escapeHtml(job.last_run)}` : `Created: ${escapeHtml(job.created_at || '')}`}</div>
               </div>
+              ${lastDuration ? `<div class="mono muted" title="How long the last run took">Duration: ${lastDuration}</div>` : ''}
             </div>
             <div class="inline-actions">
               <button onclick="executeScanJob('${job.id}')" class="btn btn-gold-ghost">Run Job Now</button>
@@ -2035,6 +2039,20 @@
       const secs = total % 60;
       if (hours) return hours + ':' + String(minutes).padStart(2, '0') + ':' + String(secs).padStart(2, '0');
       return minutes + ':' + String(secs).padStart(2, '0');
+    }
+
+    // Scan run time: "8.4s", "45s", "3m 13s", "1h 04m". Empty when unknown.
+    function formatElapsed(seconds) {
+      if (seconds === null || seconds === undefined || seconds === '') return '';
+      const value = Number(seconds);
+      if (!isFinite(value) || value < 0) return '';
+      if (value < 10) return value.toFixed(1) + 's';
+      const total = Math.round(value);
+      if (total < 60) return total + 's';
+      const hours = Math.floor(total / 3600);
+      const minutes = Math.floor((total % 3600) / 60);
+      if (hours) return hours + 'h ' + String(minutes).padStart(2, '0') + 'm';
+      return minutes + 'm ' + (total % 60) + 's';
     }
 
     function formatBytes(size) {
