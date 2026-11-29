@@ -12,7 +12,7 @@ import uuid
 from pathlib import Path
 from typing import List, Dict, Any, Optional
 from datetime import datetime
-from fastapi import FastAPI, Request, Query, BackgroundTasks
+from fastapi import FastAPI, Request, Query, BackgroundTasks, UploadFile, File, Form
 from fastapi.responses import HTMLResponse, JSONResponse, FileResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
@@ -723,6 +723,17 @@ def create_scan_job(payload: ScanJobCreatePayload):
         return JSONResponse(status_code=400, content={"error": str(e)})
 
 
+class JobOrderPayload(BaseModel):
+    job_ids: List[str]
+
+
+@app.post("/api/jobs/reorder")
+def reorder_scan_jobs(payload: JobOrderPayload):
+    """Saves the display order of scan jobs."""
+    jobs = job_manager.reorder_jobs(payload.job_ids)
+    return {"status": "reordered", "jobs": jobs}
+
+
 @app.get("/api/jobs/{job_id}")
 def get_scan_job(job_id: str):
     """Retrieves a specific scan job."""
@@ -963,76 +974,237 @@ def last_action_result():
     }
 
 
-@app.post("/api/parse-tree")
-def run_parse_tree(payload: ParseTreePayload):
-    """Parses an offline tree dump text file (e.g. from sample_data/)."""
-    target_path = Path(payload.file_path)
-    if not target_path.exists():
-        add_scan_log(f"File not found: {payload.file_path}", "ERROR")
-        return JSONResponse(status_code=400, content={"error": f"File not found: {payload.file_path}"})
-
-    add_scan_log(f"Opening offline tree dump: '{target_path.name}'...", "INFO")
-    with open(target_path, "r", encoding="utf-8", errors="ignore") as f:
-        lines = f.readlines()
-
-    add_scan_log(f"Read {len(lines):,} lines from '{target_path.name}'. Parsing directory tree...", "SCAN")
-    detected_type, parsed_items = parse_tree_dump_lines(lines)
+def _parse_tree_into_state(lines: List[str], display_name: str, tree_type: Optional[str] = "auto") -> Dict[str, Any]:
+    """Parse tree dump lines, run name-based detection, and load the result into the Resolution Window."""
+    stem = Path(display_name).stem
+    add_scan_log(f"Read {len(lines):,} lines from '{display_name}'. Parsing directory tree...", "SCAN")
+    detected_type, parsed_items = parse_tree_dump_lines(lines, tree_type=tree_type or "auto")
+    if detected_type == "unknown" or not parsed_items:
+        msg = f"No folders were found in '{display_name}'. Expected output from 'tree /a' or 'tree /a /f'."
+        add_scan_log(msg, "ERROR")
+        return {"status": "error", "error": msg}
     add_scan_log(f"Detected hierarchy type: {detected_type.upper()} ({len(parsed_items):,} items parsed)", "INFO")
 
+    report_name = f"{stem}_report.json"
     if detected_type == "manga":
         add_scan_log(f"Running intra-series duplicate detection on {len(parsed_items):,} manga chapters...", "INFO")
         dupes = detect_manga_duplicates(parsed_items)
         parts = detect_manga_partials(parsed_items, check_mode="name")
         STATE["manga_duplicates"] = dupes
         STATE["manga_partials"] = parts
-        STATE["total_scanned"] = len(parsed_items)
-        STATE["loaded_report_name"] = f"{target_path.stem}_report.json"
-        record_run_history(
-            target="manga (offline)",
-            mode="tree-dump",
-            total_scanned=len(parsed_items),
-            duplicates_count=len(dupes),
-            partials_count=len(parts),
-            duration_sec=0.2,
-            report_file=f"{target_path.stem}_report.json",
-            status="completed"
-        )
-        msg = f"Parsed Manga tree '{target_path.name}': {len(parsed_items):,} chapters, {len(dupes)} duplicate groups, {len(parts)} partials."
-        STATE["status_message"] = msg
-        add_scan_log(msg, "SUCCESS")
-        return {
-            "status": "success",
-            "type": "manga",
-            "scanned": len(parsed_items),
-            "duplicates_count": len(dupes),
-            "partials_count": len(parts)
-        }
+        STATE["doujinshi_duplicates"] = []
+        STATE["video_duplicates"] = []
+        msg = f"Parsed Manga tree '{display_name}': {len(parsed_items):,} chapters, {len(dupes)} duplicate groups, {len(parts)} partials."
     else:
         add_scan_log(f"Running cross-directory duplicate detection on {len(parsed_items):,} doujinshi works...", "INFO")
         dupes = detect_doujinshi_duplicates(parsed_items)
+        parts = []
         STATE["doujinshi_duplicates"] = dupes
-        STATE["total_scanned"] = len(parsed_items)
-        STATE["loaded_report_name"] = f"{target_path.stem}_report.json"
-        record_run_history(
-            target="doujinshi (offline)",
-            mode="tree-dump",
-            total_scanned=len(parsed_items),
-            duplicates_count=len(dupes),
-            partials_count=0,
-            duration_sec=0.2,
-            report_file=f"{target_path.stem}_report.json",
-            status="completed"
+        STATE["manga_duplicates"] = []
+        STATE["manga_partials"] = []
+        STATE["video_duplicates"] = []
+        msg = f"Parsed Doujinshi tree '{display_name}': {len(parsed_items):,} works, {len(dupes)} duplicate groups."
+
+    STATE["total_scanned"] = len(parsed_items)
+    STATE["loaded_report_name"] = report_name
+    record_run_history(
+        target=f"{detected_type} (offline)",
+        mode="tree-dump",
+        total_scanned=len(parsed_items),
+        duplicates_count=len(dupes),
+        partials_count=len(parts),
+        duration_sec=0.2,
+        report_file=report_name,
+        status="completed",
+        job_name=f"Offline Tree Dump ({stem})",
+    )
+    STATE["status_message"] = msg
+    add_scan_log(msg, "SUCCESS")
+    return {
+        "status": "success",
+        "type": detected_type,
+        "scanned": len(parsed_items),
+        "duplicates_count": len(dupes),
+        "partials_count": len(parts),
+    }
+
+
+@app.post("/api/parse-tree")
+def run_parse_tree(payload: ParseTreePayload):
+    """Parses an offline tree dump text file by server path (e.g. from sample_data/)."""
+    target_path = Path(payload.file_path)
+    if not target_path.exists():
+        add_scan_log(f"File not found: {payload.file_path}", "ERROR")
+        return JSONResponse(status_code=400, content={"error": f"File not found: {payload.file_path}"})
+
+    add_scan_log(f"Opening offline tree dump: '{target_path.name}'...", "INFO")
+    lines = decode_tree_dump(target_path.read_bytes()).splitlines()
+    result = _parse_tree_into_state(lines, target_path.name, payload.tree_type)
+    if result.get("status") != "success":
+        return JSONResponse(status_code=400, content=result)
+    return result
+
+
+# =========================================================================
+# UPLOADED TREE DUMPS
+# =========================================================================
+
+TREE_DUMP_MAX_BYTES = 50 * 1024 * 1024
+
+
+def decode_tree_dump(raw: bytes) -> str:
+    """
+    Text of a tree dump. PowerShell 5.1 'tree > file' writes UTF-16 with a BOM,
+    cmd.exe writes the OEM code page, and other tools write UTF-8.
+    """
+    if raw.startswith(b"\xef\xbb\xbf"):
+        return raw[3:].decode("utf-8", errors="replace")
+    if raw.startswith(b"\xff\xfe") or raw.startswith(b"\xfe\xff"):
+        return raw.decode("utf-16", errors="replace")
+    # UTF-16 without a BOM: about every other byte of ASCII text is zero.
+    sample = raw[:4096]
+    if sample and sample.count(b"\x00") > len(sample) // 4:
+        return raw.decode("utf-16-le" if sample[1:2] == b"\x00" else "utf-16-be", errors="replace")
+    try:
+        return raw.decode("utf-8")
+    except UnicodeDecodeError:
+        pass
+    # cp1252 maps byte 0xA6 to the bar character older dumps use; cp437 is the cmd.exe default.
+    for codec in ("cp1252", "cp437"):
+        try:
+            return raw.decode(codec)
+        except UnicodeDecodeError:
+            continue
+    return raw.decode("latin-1")
+
+
+def _tree_dump_dir() -> Path:
+    cfg = load_config()
+    rep_dir = Path(cfg.get("output", {}).get("report_directory", "./reports")).resolve()
+    folder = rep_dir / "tree_dumps"
+    folder.mkdir(parents=True, exist_ok=True)
+    return folder
+
+
+def _safe_dump_name(raw_name: str) -> str:
+    base = Path((raw_name or "").replace("\\", "/")).name
+    stem = re.sub(r"[^A-Za-z0-9 ._()-]+", "_", Path(base).stem).strip(" ._") or "tree_dump"
+    return f"{stem[:100]}.txt"
+
+
+def _resolve_dump(filename: str) -> Optional[Path]:
+    """Path of an uploaded dump, or None when the name escapes the dump folder or is not a .txt file."""
+    folder = _tree_dump_dir()
+    target = (folder / filename).resolve()
+    if target.parent != folder or target.suffix.lower() != ".txt":
+        return None
+    return target
+
+
+def _dump_meta_path(dump: Path) -> Path:
+    return dump.with_name(dump.name + ".meta.json")
+
+
+def _dump_info(dump: Path) -> Dict[str, Any]:
+    import json
+    meta: Dict[str, Any] = {}
+    meta_path = _dump_meta_path(dump)
+    if meta_path.exists():
+        try:
+            meta = json.loads(meta_path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            meta = {}
+    stat = dump.stat()
+    return {
+        "filename": dump.name,
+        "original_name": meta.get("original_name") or dump.name,
+        "size_bytes": stat.st_size,
+        "line_count": meta.get("line_count"),
+        "folder_count": meta.get("folder_count"),
+        "detected_type": meta.get("detected_type"),
+        "uploaded_at": meta.get("uploaded_at") or datetime.fromtimestamp(stat.st_mtime).strftime("%Y-%m-%d %H:%M:%S"),
+    }
+
+
+@app.get("/api/tree-dumps")
+def list_tree_dumps():
+    """Uploaded tree dump files, newest first."""
+    folder = _tree_dump_dir()
+    dumps = sorted(folder.glob("*.txt"), key=lambda p: p.stat().st_mtime, reverse=True)
+    return {"dumps": [_dump_info(d) for d in dumps]}
+
+
+@app.post("/api/tree-dumps")
+async def upload_tree_dump(file: UploadFile = File(...), tree_type: str = Form("auto")):
+    """Stores an uploaded 'tree' dump as UTF-8 text after checking that it parses."""
+    import json
+    raw = await file.read(TREE_DUMP_MAX_BYTES + 1)
+    if len(raw) > TREE_DUMP_MAX_BYTES:
+        return JSONResponse(status_code=413, content={"error": "Tree dump is larger than 50 MB."})
+    if not raw.strip():
+        return JSONResponse(status_code=400, content={"error": "The uploaded file is empty."})
+
+    text = decode_tree_dump(raw)
+    lines = text.splitlines()
+    detected_type, items = parse_tree_dump_lines(lines, tree_type=tree_type or "auto")
+    if detected_type == "unknown":
+        return JSONResponse(
+            status_code=400,
+            content={"error": "No folders found. Upload the output of 'tree /a' or 'tree /a /f'."},
         )
-        msg = f"Parsed Doujinshi tree '{target_path.name}': {len(parsed_items):,} works, {len(dupes)} duplicate groups."
-        STATE["status_message"] = msg
-        add_scan_log(msg, "SUCCESS")
-        return {
-            "status": "success",
-            "type": "doujinshi",
-            "scanned": len(parsed_items),
-            "duplicates_count": len(dupes),
-            "partials_count": 0
-        }
+
+    folder = _tree_dump_dir()
+    name = _safe_dump_name(file.filename or "tree_dump.txt")
+    target = folder / name
+    n = 2
+    while target.exists():
+        target = folder / f"{Path(name).stem} ({n}).txt"
+        n += 1
+    # Stored with LF line endings; write_text would turn CRLF into CR CR LF on Windows.
+    target.write_bytes(("\n".join(lines) + "\n").encode("utf-8"))
+    _dump_meta_path(target).write_text(json.dumps({
+        "original_name": file.filename,
+        "line_count": len(lines),
+        "folder_count": len(items),
+        "detected_type": detected_type,
+        "uploaded_at": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
+    }), encoding="utf-8")
+    add_scan_log(f"Uploaded tree dump '{target.name}' ({len(lines):,} lines, {detected_type}).", "SUCCESS")
+    return {"status": "uploaded", "dump": _dump_info(target)}
+
+
+class ParseDumpPayload(BaseModel):
+    tree_type: Optional[str] = "auto"
+
+
+@app.post("/api/tree-dumps/{filename}/parse")
+def parse_uploaded_tree_dump(filename: str, payload: Optional[ParseDumpPayload] = None):
+    """Runs offline detection on an uploaded dump and loads it into the Resolution Window."""
+    if STATE.get("is_scanning"):
+        return JSONResponse(status_code=409, content={"error": "A scan is running. Parse the dump after it finishes."})
+    dump = _resolve_dump(filename)
+    if dump is None or not dump.exists():
+        return JSONResponse(status_code=404, content={"error": f"Tree dump not found: {filename}"})
+    add_scan_log(f"Opening offline tree dump: '{dump.name}'...", "INFO")
+    lines = dump.read_text(encoding="utf-8", errors="replace").splitlines()
+    result = _parse_tree_into_state(lines, dump.name, payload.tree_type if payload else "auto")
+    if result.get("status") != "success":
+        return JSONResponse(status_code=400, content=result)
+    return result
+
+
+@app.delete("/api/tree-dumps/{filename}")
+def delete_tree_dump(filename: str):
+    """Removes an uploaded dump and its metadata."""
+    dump = _resolve_dump(filename)
+    if dump is None or not dump.exists():
+        return JSONResponse(status_code=404, content={"error": f"Tree dump not found: {filename}"})
+    dump.unlink()
+    meta = _dump_meta_path(dump)
+    if meta.exists():
+        meta.unlink()
+    add_scan_log(f"Deleted tree dump '{filename}'.", "INFO")
+    return {"status": "deleted", "filename": filename}
 
 
 def _run_background_scan(target: str, mode: str, paths: Optional[List[str]], manga_paths: Optional[List[str]], doujinshi_paths: Optional[List[str]], job_id: Optional[str] = None, job_name: Optional[str] = None, excluded_manga: Optional[List[str]] = None, reference_paths: Optional[List[str]] = None, queue_id: Optional[str] = None):
@@ -1478,14 +1650,26 @@ def get_cache_settings():
     return cache_summary()
 
 
+class ClearCachePayload(BaseModel):
+    kind: str = "all"  # 'all', 'image', 'video'
+
+
+_CACHE_KIND_LABELS = {"all": "all caches", "image": "image & archive hash cache", "video": "video fingerprint cache"}
+
+
 @app.post("/api/settings/cache/clear")
-def clear_cache_settings():
-    """Delete fingerprint cache files. Reports and scan jobs are not touched."""
+def clear_cache_settings(payload: Optional[ClearCachePayload] = None):
+    """Delete cached fingerprints (all, image/archive, or video). Reports and scan jobs are not touched."""
     if STATE["is_scanning"]:
         return JSONResponse(status_code=400, content={"error": "A scan is running. Clear the cache after it finishes."})
-    result = clear_cache()
+    kind = (payload.kind if payload else "all") or "all"
+    try:
+        result = clear_cache(kind=kind)
+    except ValueError as e:
+        return JSONResponse(status_code=400, content={"error": str(e)})
     add_scan_log(
-        f"Cleared cache at {result['path']} ({result['deleted_files']} files, {result['freed_bytes']} bytes).",
+        f"Cleared {_CACHE_KIND_LABELS.get(result['kind'], 'cache')} at {result['path']} "
+        f"({result['deleted_files']} files, {result['freed_bytes']} bytes).",
         "SUCCESS",
     )
     return {"status": "cleared", **result}

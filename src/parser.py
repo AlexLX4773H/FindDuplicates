@@ -269,24 +269,71 @@ def parse_doujinshi_name(raw_name: str, file_path: str = "") -> DoujinshiWork:
 # Raw Tree Dump Ingestion
 # ==============================================================================
 
-def parse_tree_dump_lines(lines: List[str], excluded_manga: Optional[List[str]] = None) -> Tuple[str, List[Any]]:
+# Branch markers written by Windows `tree`: ASCII with /a, box drawing without it.
+_TREE_BAR_CHARS = "|¦ª│"
+_TREE_MARKER = re.compile(
+    r"^(?P<prefix>[ \t" + re.escape(_TREE_BAR_CHARS) + r"]*)"
+    r"(?:\+---|\\---|├───|└───)(?P<name>.*)$"
+)
+# File rows from `tree /f`: indentation and bars, then the file name with no marker.
+_TREE_FILE = re.compile(r"^(?P<prefix>[ \t" + re.escape(_TREE_BAR_CHARS) + r"]*)(?P<name>\S.*)$")
+
+
+def _tree_entries(lines: List[str]) -> List[Tuple[int, str]]:
+    """
+    (depth, name) for every folder row, plus archive files listed by `tree /f`.
+    Each level is four columns wide. Dumps read with the bar bytes dropped
+    (undecodable characters ignored) have three-column levels; that is
+    detected from the prefixes. Image files and the volume header are ignored.
+    """
+    rows: List[Tuple[str, str, bool]] = []
+    started = False
+    for raw in lines:
+        line = raw.rstrip("\r\n")
+        m = _TREE_MARKER.match(line)
+        if m:
+            started = True
+            rows.append((m.group("prefix").expandtabs(4), m.group("name").strip(), False))
+            continue
+        if not started:
+            # "Z:." / "C:\Path" is the root line; files listed right after it are top level.
+            started = bool(re.match(r"^[A-Za-z]:", line.strip()))
+            continue
+        f = _TREE_FILE.match(line)
+        if f and f.group("name").strip().lower().endswith(ARCHIVE_SUFFIXES):
+            rows.append((f.group("prefix").expandtabs(4), f.group("name").strip(), True))
+
+    folder_prefixes = [prefix for prefix, _name, is_file in rows if not is_file and prefix]
+    has_bars = any(ch in _TREE_BAR_CHARS for prefix in folder_prefixes for ch in prefix)
+    unit = 4 if has_bars or all(len(p) % 4 == 0 for p in folder_prefixes) else 3
+
+    # A file row is indented one level past its folder's subfolders.
+    return [
+        (max(0, len(prefix) // unit - (1 if is_file else 0)), name)
+        for prefix, name, is_file in rows
+        if name
+    ]
+
+
+def parse_tree_dump_lines(
+    lines: List[str],
+    excluded_manga: Optional[List[str]] = None,
+    tree_type: Optional[str] = "auto",
+) -> Tuple[str, List[Any]]:
     """
     Parses Windows 'tree /a' or 'tree /f' output lines.
-    Automatically detects whether the tree is a Manga 4-level structure or Doujinshi tree.
+    tree_type 'manga' or 'doujinshi' forces the layout; 'auto' detects whether
+    the tree is a Manga 4-level structure or Doujinshi tree.
     Returns: ('manga' | 'doujinshi', parsed_items_list)
     """
     stack: List[str] = []
     nodes: List[List[str]] = []
     excluded_set = {ex.strip().lower() for ex in (excluded_manga or []) if ex.strip()}
 
-    for line in lines:
-        m = re.match(r'^(\s*(?:[|\xa6]\s*)*)\+---(.*)', line)
-        if m:
-            prefix, name = m.group(1), m.group(2).strip()
-            depth = len(prefix) // 3
-            stack = stack[:depth]
-            stack.append(name)
-            nodes.append(list(stack))
+    for depth, name in _tree_entries(lines):
+        stack = stack[:depth]
+        stack.append(name)
+        nodes.append(list(stack))
 
     if not nodes:
         return ("unknown", [])
@@ -294,7 +341,13 @@ def parse_tree_dump_lines(lines: List[str], excluded_manga: Optional[List[str]] 
     # Identify whether this is Manga structure (Volume -> Category -> Series -> Chapter)
     # Check top nodes for known Manga volume keywords or 4-level depth dominance
     sample_top = set(n[0] for n in nodes[:50])
-    is_manga = any(k in " ".join(sample_top).lower() for k in ["manga", "manhwa", "webtoon"])
+    forced = (tree_type or "auto").strip().lower()
+    if forced == "manga":
+        is_manga = True
+    elif forced == "doujinshi":
+        is_manga = False
+    else:
+        is_manga = any(k in " ".join(sample_top).lower() for k in ["manga", "manhwa", "webtoon"])
 
     if is_manga:
         chapter_items: List[ChapterItem] = []
@@ -334,7 +387,7 @@ def parse_tree_dump_lines(lines: List[str], excluded_manga: Optional[List[str]] 
                     work_path = "/".join(path_parts[:-1])
                     inner_ch = last_name
                 else:
-                    work_name = last_name
+                    work_name = strip_archive_suffix(last_name)
                     work_path = "/".join(path_parts)
                     inner_ch = None
 

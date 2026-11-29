@@ -217,6 +217,34 @@
     .kicker.is-active { color: var(--gold-bright); }
     .report-filename, .job-card h4 { margin: 4px 0 0; font-size: 13px; font-family: var(--font-mono); word-break: break-all; }
     .job-card h4 { font-family: var(--font-sans); font-size: 14px; font-weight: 700; }
+    .job-list { display: flex; flex-direction: column; gap: 10px; }
+    .job-list .job-card { flex-direction: row; align-items: stretch; gap: 14px; }
+    .job-list .job-card.is-dragging { opacity: 0.45; }
+    .job-list .job-card.drop-before { box-shadow: 0 -3px 0 0 var(--gold-bright); }
+    .job-list .job-card.drop-after { box-shadow: 0 3px 0 0 var(--gold-bright); }
+    .job-handle {
+      display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 4px; flex-shrink: 0;
+      color: var(--text-secondary); border-right: 1px solid var(--border-subtle); padding-right: 12px;
+    }
+    .job-grip { cursor: grab; user-select: none; font-size: 16px; line-height: 1; letter-spacing: -2px; padding: 4px 2px; }
+    .job-grip:active { cursor: grabbing; }
+    .job-order-btn { background: none; border: 1px solid var(--border-subtle); border-radius: 6px; color: var(--text-secondary); width: 24px; height: 22px; font-size: 11px; cursor: pointer; padding: 0; }
+    .job-order-btn:hover:not(:disabled) { color: var(--gold-bright); border-color: var(--border-gold-subtle); }
+    .job-order-btn:disabled { opacity: 0.3; cursor: default; }
+    .job-body { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 6px; }
+    .job-body .path-list { flex-direction: row; flex-wrap: wrap; }
+    .job-body .path-line { max-width: 100%; }
+    .job-side { display: flex; flex-direction: column; justify-content: space-between; align-items: flex-end; gap: 10px; flex-shrink: 0; min-width: 190px; text-align: right; }
+    .job-side .inline-actions { justify-content: flex-end; }
+    @media (max-width: 760px) {
+      .job-list .job-card { flex-direction: column; }
+      .job-handle { flex-direction: row; border-right: 0; border-bottom: 1px solid var(--border-subtle); padding: 0 0 8px; }
+      .job-side { align-items: flex-start; text-align: left; min-width: 0; }
+    }
+    .dump-upload { display: grid; grid-template-columns: minmax(0, 1fr) 180px auto; gap: 10px; align-items: end; }
+    @media (max-width: 760px) { .dump-upload { grid-template-columns: 1fr; } }
+    .cache-row { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px; padding: 12px 0; border-top: 1px solid var(--border-subtle); }
+    .cache-row:first-of-type { border-top: 0; padding-top: 0; }
     .job-origin, .chip-row, .inline-actions, .history-row, .console-head, .filter-bar, .form-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
     .chip {
       display: inline-flex; align-items: center; gap: 4px; padding: 2px 7px; border-radius: 6px; font-size: 10px; font-weight: 600;
@@ -521,34 +549,35 @@
           <div class="panel-head">
             <div>
               <h2>Offline tree dumps</h2>
-              <p class="lead">Run instant offline duplicate detection against tree dump files without mounted storage.</p>
+              <p class="lead">Upload a folder listing and run duplicate detection on it without mounted storage. Results are name-based; file actions need the real paths to be mounted.</p>
             </div>
+            <button onclick="loadTreeDumps()" class="btn-ghost">Refresh</button>
           </div>
-          <div class="card-grid">
-            <div class="sample-card">
+          <div class="settings-card stack" style="max-width:none">
+            <div class="dump-upload">
               <div>
-                <div class="kicker">Manga hierarchy</div>
-                <h3>sample_data/Manga/manga.txt</h3>
-                <p class="lead">47,707 lines covering Manga_1, Manga_A2, Manga_CBZ, Manhwa_CBZ.</p>
+                <label class="field-label" for="treeDumpFile">Tree dump file (.txt)</label>
+                <input type="file" id="treeDumpFile" class="field" accept=".txt,text/plain">
               </div>
-              <button onclick="parseSampleTree('sample_data/Manga/manga.txt')" class="btn btn-gold-ghost">Parse Manga Tree</button>
-            </div>
-            <div class="sample-card">
               <div>
-                <div class="kicker">Doujinshi roots</div>
-                <h3>sample_data/H/h_new_b2.txt</h3>
-                <p class="lead">13,068 lines spanning 000 NEW, staging folders, and archives.</p>
+                <label class="field-label" for="treeDumpType">Library layout</label>
+                <select id="treeDumpType" class="field">
+                  <option value="auto">Auto-detect</option>
+                  <option value="manga">Manga (Volume / Status / Series / Chapter)</option>
+                  <option value="doujinshi">Doujinshi (works anywhere in tree)</option>
+                </select>
               </div>
-              <button onclick="parseSampleTree('sample_data/H/h_new_b2.txt')" class="btn btn-gold-ghost">Parse Doujinshi (h_new_b2)</button>
-            </div>
-            <div class="sample-card">
-              <div>
-                <div class="kicker">Doujinshi cross-directory</div>
-                <h3>sample_data/H/h_temp_d.txt</h3>
-                <p class="lead">13,087 lines spanning TempD and cross-archive works.</p>
+              <div class="inline-actions">
+                <button type="button" onclick="uploadTreeDump(false)" id="btnUploadDump" class="btn">Upload</button>
+                <button type="button" onclick="uploadTreeDump(true)" id="btnUploadParseDump" class="btn btn-gold-ghost">Upload &amp; Parse</button>
               </div>
-              <button onclick="parseSampleTree('sample_data/H/h_temp_d.txt')" class="btn btn-gold-ghost">Parse Doujinshi (h_temp_d)</button>
             </div>
+            <p class="hint">Make a dump on Windows with <span class="mono">tree /a "X:\Manga" &gt; manga.txt</span>, or add <span class="mono">/f</span> to include .cbz/.zip chapters. Plain <span class="mono">tree</span> output and PowerShell (UTF-16) files are accepted. Max 50 MB.</p>
+            <p id="treeDumpMessage" class="hint"></p>
+          </div>
+          <h3 class="section-label" style="margin:18px 0 10px">Uploaded dumps (<span id="treeDumpCount">0</span>)</h3>
+          <div id="treeDumpList" class="card-grid">
+            <div class="empty-state">No tree dumps uploaded yet.</div>
           </div>
         </div>
 
@@ -646,9 +675,9 @@
           <div style="margin-top:18px">
             <div class="inline-actions" style="justify-content:space-between;margin-bottom:10px">
               <h3 class="section-label">Saved Scan Jobs (<span id="jobsCountText">0</span>)</h3>
-              <span class="hint">Run any saved job on demand</span>
+              <span class="hint">Drag the handle or use the arrows to reorder</span>
             </div>
-            <div id="jobsListContainer" class="card-grid">
+            <div id="jobsListContainer" class="job-list">
               <div class="empty-state">Loading saved scan jobs...</div>
             </div>
           </div>
@@ -658,7 +687,7 @@
           <div class="panel-head">
             <div>
               <h2>Settings</h2>
-              <p class="lead">Video scans cache frame fingerprints so unchanged files are not decoded again. Clearing the cache does not delete reports or scan jobs.</p>
+              <p class="lead">Scans cache what they compute so unchanged files are not read again: image page hashes and exact content hashes for chapter folders and .cbz/.zip archives, and frame fingerprints for videos. A cached entry is reused only while the file sizes and modification times match. Clearing a cache does not delete reports or scan jobs.</p>
             </div>
             <button onclick="loadCacheSettings()" class="btn-ghost">Refresh</button>
           </div>
@@ -667,12 +696,39 @@
               <div class="field-label">Cache directory</div>
               <div id="cachePathText" class="settings-stat">Loading...</div>
             </div>
-            <div class="inline-actions">
-              <span class="chip">Files <strong id="cacheFileCount">0</strong></span>
-              <span class="chip">Size <strong id="cacheSizeText">0 B</strong></span>
-            </div>
-            <div class="form-actions">
-              <button type="button" onclick="clearCaches()" id="btnClearCache" class="btn btn-danger-ghost">Clear caches</button>
+            <div>
+              <div class="cache-row">
+                <div>
+                  <div class="font-bold">Image &amp; archive hashes</div>
+                  <div class="hint">Used by Name and Hash, Visual Similarity, Exact Hash, and Reference jobs.</div>
+                  <div class="inline-actions" style="margin-top:6px">
+                    <span class="chip">Entries <strong id="cacheImageEntries">0</strong></span>
+                    <span class="chip">Size <strong id="cacheImageSize">0 B</strong></span>
+                  </div>
+                </div>
+                <button type="button" onclick="clearCaches('image')" class="btn btn-sm btn-danger-ghost">Clear image cache</button>
+              </div>
+              <div class="cache-row">
+                <div>
+                  <div class="font-bold">Video fingerprints</div>
+                  <div class="hint">Used by Similar Video jobs.</div>
+                  <div class="inline-actions" style="margin-top:6px">
+                    <span class="chip">Files <strong id="cacheVideoFiles">0</strong></span>
+                    <span class="chip">Size <strong id="cacheVideoSize">0 B</strong></span>
+                  </div>
+                </div>
+                <button type="button" onclick="clearCaches('video')" class="btn btn-sm btn-danger-ghost">Clear video cache</button>
+              </div>
+              <div class="cache-row">
+                <div>
+                  <div class="font-bold">All caches</div>
+                  <div class="inline-actions" style="margin-top:6px">
+                    <span class="chip">Files <strong id="cacheFileCount">0</strong></span>
+                    <span class="chip">Size <strong id="cacheSizeText">0 B</strong></span>
+                  </div>
+                </div>
+                <button type="button" onclick="clearCaches('all')" id="btnClearCache" class="btn btn-danger-ghost">Clear all caches</button>
+              </div>
             </div>
             <p id="cacheSettingsMessage" class="hint"></p>
           </div>
@@ -719,9 +775,9 @@
                 <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><circle cx="11" cy="11" r="7"/><path d="M20 20l-3-3"/></svg>
                 <input id="searchInput" type="text" placeholder="Filter duplicate items...">
               </div>
-              <button onclick="keepAllDuplicates()" id="btnKeepAll" class="btn btn-keep" title="Keep Both Duplicates: Marks all items across all duplicate groups to Keep so nothing is moved or deleted">Keep All</button>
+              <button onclick="keepAllDuplicates()" id="btnKeepAll" class="btn btn-keep" title="Marks every item in duplicate groups and partial/split cards as Keep so nothing is moved or deleted">Keep All</button>
               <div class="export-wrap" id="preselectWrap">
-                <button type="button" onclick="togglePreselectMenu(event)" class="btn btn-gold-ghost" title="Keep the recommended copy, then archive or delete the rest">Pre-Select Best</button>
+                <button type="button" onclick="togglePreselectMenu(event)" class="btn btn-gold-ghost" title="Keep the recommended copy (and whole chapters over splits), then archive or delete the rest">Pre-Select Best</button>
                 <div id="preselectMenu" class="export-menu hidden">
                   <button type="button" onclick="autoSelectRecommended('move_archive')">Archive duplicates</button>
                   <button type="button" onclick="autoSelectRecommended('delete')">Delete duplicates</button>
@@ -1409,111 +1465,202 @@
         const res = await fetch('/api/jobs');
         const data = await res.json();
         savedJobsData = data.jobs || [];
+        renderScanJobs();
+      } catch (err) {
+        console.error('Failed to load scan jobs:', err);
+      }
+    }
 
-        const badge = document.getElementById('tabJobsCountBadge');
-        if (badge) badge.innerText = savedJobsData.length;
-        const countText = document.getElementById('jobsCountText');
-        if (countText) countText.innerText = savedJobsData.length;
+    function renderScanJobs() {
+      const badge = document.getElementById('tabJobsCountBadge');
+      if (badge) badge.innerText = savedJobsData.length;
+      const countText = document.getElementById('jobsCountText');
+      if (countText) countText.innerText = savedJobsData.length;
 
-        const container = document.getElementById('jobsListContainer');
-        if (!container) return;
+      const container = document.getElementById('jobsListContainer');
+      if (!container) return;
 
-        if (savedJobsData.length === 0) {
-          container.innerHTML = '<div class="empty-state"><div class="font-bold">No Scan Jobs Defined Yet</div><div>Use the form above to create a reusable scan job.</div></div>';
-          return;
+      if (savedJobsData.length === 0) {
+        container.innerHTML = '<div class="empty-state"><div class="font-bold">No Scan Jobs Defined Yet</div><div>Use the form above to create a reusable scan job.</div></div>';
+        return;
+      }
+
+      container.innerHTML = '';
+      const lastIndex = savedJobsData.length - 1;
+      savedJobsData.forEach((job, index) => {
+        const card = document.createElement('div');
+        card.className = 'job-card';
+        card.dataset.jobId = job.id;
+
+        const isManga = String(job.target_type).toLowerCase() === 'manga';
+        const isDoujin = String(job.target_type).toLowerCase().includes('doujin');
+        const isVideo = String(job.target_type).toLowerCase() === 'video';
+        const targetTitle = isManga ? 'Manga / Manhwa' : (isDoujin ? 'Doujinshi' : (isVideo ? 'Videos' : 'Both Libraries'));
+        const modeTitles = {
+          name: 'Metadata (Fast)',
+          image: 'Name and Hash',
+          visual: 'Visual Similarity',
+          exact: 'Exact Hash Check',
+          missing: 'Missing Chapters',
+          reference: 'Reference Position',
+          similar: 'Similar Video'
+        };
+        const modeTitle = modeTitles[job.mode] || 'Metadata (Fast)';
+        const isReference = job.mode === 'reference';
+
+        const pathsListHtml = (job.paths || []).map(p => `
+          <div class="path-line truncate" title="${escapeHtml(p)}">${escapeHtml(p)}</div>
+        `).join('');
+        const referenceListHtml = (job.reference_paths || []).map(p => `
+          <div class="path-line truncate" title="${escapeHtml(p)}">${escapeHtml(p)}</div>
+        `).join('');
+
+        const liveJob = isScanning && activeScanInfo && activeScanInfo.job_id === job.id;
+        const lastDuration = (!liveJob && job.last_status === 'completed') ? formatElapsed(job.last_duration_seconds) : '';
+        let statusBadge = '<span class="hint">Never executed</span>';
+        if (liveJob) {
+          statusBadge = '<span class="text-gold scanning-pulse">Running now...</span>';
+        } else if (job.last_status === 'completed') {
+          const resultLabel = job.mode === 'missing'
+            ? `${job.last_duplicates_count || 0} series with gaps`
+            : `${job.last_duplicates_count || 0} dupes found`;
+          statusBadge = `<span class="text-keep">Completed (${resultLabel})</span>`;
+        } else if (job.last_status === 'failed') {
+          statusBadge = '<span class="text-delete">Last run failed</span>';
+        } else if (job.last_status === 'interrupted') {
+          statusBadge = '<span class="hint">Interrupted</span>';
+        } else if (job.last_status === 'cancelled') {
+          statusBadge = '<span class="hint">Cancelled</span>';
+        } else if (job.last_status === 'running') {
+          statusBadge = '<span class="hint">Not running</span>';
         }
 
-        container.innerHTML = '';
-        savedJobsData.forEach(job => {
-          const card = document.createElement('div');
-          card.className = 'job-card';
-
-          const isManga = String(job.target_type).toLowerCase() === 'manga';
-          const isDoujin = String(job.target_type).toLowerCase().includes('doujin');
-          const isVideo = String(job.target_type).toLowerCase() === 'video';
-          const targetTitle = isManga ? 'Manga / Manhwa' : (isDoujin ? 'Doujinshi' : (isVideo ? 'Videos' : 'Both Libraries'));
-          const modeTitles = {
-            name: 'Metadata (Fast)',
-            image: 'Name and Hash',
-            visual: 'Visual Similarity',
-            exact: 'Exact Hash Check',
-            missing: 'Missing Chapters',
-            reference: 'Reference Position',
-            similar: 'Similar Video'
-          };
-          const modeTitle = modeTitles[job.mode] || 'Metadata (Fast)';
-          const isReference = job.mode === 'reference';
-
-          const pathsListHtml = (job.paths || []).map(p => `
-            <div class="path-line truncate" title="${escapeHtml(p)}">${escapeHtml(p)}</div>
-          `).join('');
-          const referenceListHtml = (job.reference_paths || []).map(p => `
-            <div class="path-line truncate" title="${escapeHtml(p)}">${escapeHtml(p)}</div>
-          `).join('');
-
-          const liveJob = isScanning && activeScanInfo && activeScanInfo.job_id === job.id;
-          const lastDuration = (!liveJob && job.last_status === 'completed') ? formatElapsed(job.last_duration_seconds) : '';
-          let statusBadge = '<span class="hint">Never executed</span>';
-          if (liveJob) {
-            statusBadge = '<span class="text-gold scanning-pulse">Running now...</span>';
-          } else if (job.last_status === 'completed') {
-            const resultLabel = job.mode === 'missing'
-              ? `${job.last_duplicates_count || 0} series with gaps`
-              : `${job.last_duplicates_count || 0} dupes found`;
-            statusBadge = `<span class="text-keep">Completed (${resultLabel})</span>`;
-          } else if (job.last_status === 'failed') {
-            statusBadge = '<span class="text-delete">Last run failed</span>';
-          } else if (job.last_status === 'interrupted') {
-            statusBadge = '<span class="hint">Interrupted</span>';
-          } else if (job.last_status === 'cancelled') {
-            statusBadge = '<span class="hint">Cancelled</span>';
-          } else if (job.last_status === 'running') {
-            statusBadge = '<span class="hint">Not running</span>';
-          }
-
-          card.innerHTML = `
+        card.innerHTML = `
+          <div class="job-handle">
+            <button type="button" class="job-order-btn" onclick="moveScanJob('${job.id}', -1)" title="Move up" ${index === 0 ? 'disabled' : ''}>&#9650;</button>
+            <span class="job-grip" draggable="true" title="Drag to reorder">&#8942;&#8942;</span>
+            <button type="button" class="job-order-btn" onclick="moveScanJob('${job.id}', 1)" title="Move down" ${index === lastIndex ? 'disabled' : ''}>&#9660;</button>
+          </div>
+          <div class="job-body">
+            <div class="inline-actions" style="justify-content:space-between">
+              <div class="chip-row">
+                <span class="chip ${isManga ? 'chip-gold' : (isDoujin ? 'chip-rose' : '')}">${targetTitle}</span>
+                <span class="chip">${modeTitle}</span>
+                ${(job.excluded_manga && job.excluded_manga.length > 0) ? `<span class="chip chip-archive" title="Excluded: ${escapeHtml(job.excluded_manga.join(', '))}">${job.excluded_manga.length} Excluded</span>` : ''}
+              </div>
+              <div class="inline-actions">
+                <button onclick="editScanJob('${job.id}')" title="Edit this job" class="btn btn-sm">Edit</button>
+                <button onclick="cloneScanJob('${job.id}')" title="Copy this job into a new one" class="btn btn-sm">Clone</button>
+                <button onclick="deleteScanJob('${job.id}')" title="Delete this job" class="btn btn-sm btn-danger-ghost">Delete</button>
+              </div>
+            </div>
+            <h4>${escapeHtml(job.name)}</h4>
+            ${job.description ? `<p class="hint">${escapeHtml(job.description)}</p>` : ''}
+            <div class="hint">${isReference ? 'Compare' : 'Locations'} (${job.paths ? job.paths.length : 0})</div>
+            <div class="path-list">${pathsListHtml || '<div class="hint">No paths configured.</div>'}</div>
+            ${isReference ? `
+              <div class="hint">Reference (${(job.reference_paths || []).length})</div>
+              <div class="path-list">${referenceListHtml || '<div class="hint">No reference directories.</div>'}</div>
+            ` : ''}
+            ${(job.excluded_manga && job.excluded_manga.length > 0) ? `
+              <div class="chip-row">
+                ${job.excluded_manga.map(ex => `<span class="chip">${escapeHtml(ex)}</span>`).join('')}
+              </div>
+            ` : ''}
+          </div>
+          <div class="job-side">
             <div>
-              <div class="inline-actions" style="justify-content:space-between">
-                <div class="chip-row">
-                  <span class="chip ${isManga ? 'chip-gold' : (isDoujin ? 'chip-rose' : '')}">${targetTitle}</span>
-                  <span class="chip">${modeTitle}</span>
-                  ${(job.excluded_manga && job.excluded_manga.length > 0) ? `<span class="chip chip-archive" title="Excluded: ${escapeHtml(job.excluded_manga.join(', '))}">${job.excluded_manga.length} Excluded</span>` : ''}
-                </div>
-                <div class="inline-actions">
-                  <button onclick="editScanJob('${job.id}')" title="Edit this job" class="btn btn-sm">Edit</button>
-                  <button onclick="cloneScanJob('${job.id}')" title="Copy this job into a new one" class="btn btn-sm">Clone</button>
-                  <button onclick="deleteScanJob('${job.id}')" title="Delete this job" class="btn btn-sm btn-danger-ghost">Delete</button>
-                </div>
-              </div>
-              <h4>${escapeHtml(job.name)}</h4>
-              ${job.description ? `<p class="hint">${escapeHtml(job.description)}</p>` : ''}
-              <div class="hint" style="margin-top:8px">${isReference ? 'Compare' : 'Locations'} (${job.paths ? job.paths.length : 0})</div>
-              <div class="path-list">${pathsListHtml || '<div class="hint">No paths configured.</div>'}</div>
-              ${isReference ? `
-                <div class="hint" style="margin-top:8px">Reference (${(job.reference_paths || []).length})</div>
-                <div class="path-list">${referenceListHtml || '<div class="hint">No reference directories.</div>'}</div>
-              ` : ''}
-              ${(job.excluded_manga && job.excluded_manga.length > 0) ? `
-                <div class="chip-row" style="margin-top:8px">
-                  ${job.excluded_manga.map(ex => `<span class="chip">${escapeHtml(ex)}</span>`).join('')}
-                </div>
-              ` : ''}
-              <div class="inline-actions" style="justify-content:space-between;margin-top:8px">
-                <div>${statusBadge}</div>
-                <div class="mono muted">${job.last_run ? `Last run: ${escapeHtml(job.last_run)}` : `Created: ${escapeHtml(job.created_at || '')}`}</div>
-              </div>
+              <div>${statusBadge}</div>
+              <div class="mono muted">${job.last_run ? `Last run: ${escapeHtml(job.last_run)}` : `Created: ${escapeHtml(job.created_at || '')}`}</div>
               ${lastDuration ? `<div class="mono muted" title="How long the last run took">Duration: ${lastDuration}</div>` : ''}
             </div>
             <div class="inline-actions">
-              <button onclick="executeScanJob('${job.id}')" class="btn btn-gold-ghost">Run Job Now</button>
               ${job.last_report_file ? `<button onclick="loadSavedReport('${job.last_report_file}')" title="Open last report in Resolution Window" class="btn btn-sm">Open Report</button>` : ''}
+              <button onclick="executeScanJob('${job.id}')" class="btn btn-gold-ghost">Run Job Now</button>
             </div>
-          `;
-          container.appendChild(card);
+          </div>
+        `;
+        attachJobDragHandlers(card);
+        container.appendChild(card);
+      });
+    }
 
+    // ---- Job ordering: arrows and drag and drop. Order is saved server-side. ----
+    let draggedJobId = null;
+
+    function clearJobDropMarkers() {
+      document.querySelectorAll('#jobsListContainer .job-card').forEach(c => c.classList.remove('drop-before', 'drop-after', 'is-dragging'));
+    }
+
+    function attachJobDragHandlers(card) {
+      const grip = card.querySelector('.job-grip');
+      if (grip) {
+        grip.addEventListener('dragstart', (e) => {
+          draggedJobId = card.dataset.jobId;
+          card.classList.add('is-dragging');
+          if (e.dataTransfer) {
+            e.dataTransfer.effectAllowed = 'move';
+            e.dataTransfer.setData('text/plain', draggedJobId);
+            try { e.dataTransfer.setDragImage(card, 20, 20); } catch (_) {}
+          }
         });
+        grip.addEventListener('dragend', () => {
+          draggedJobId = null;
+          clearJobDropMarkers();
+        });
+      }
+      card.addEventListener('dragover', (e) => {
+        if (!draggedJobId || draggedJobId === card.dataset.jobId) return;
+        e.preventDefault();
+        const rect = card.getBoundingClientRect();
+        const after = (e.clientY - rect.top) > rect.height / 2;
+        card.classList.toggle('drop-after', after);
+        card.classList.toggle('drop-before', !after);
+      });
+      card.addEventListener('dragleave', () => {
+        card.classList.remove('drop-before', 'drop-after');
+      });
+      card.addEventListener('drop', (e) => {
+        if (!draggedJobId) return;
+        e.preventDefault();
+        const after = card.classList.contains('drop-after');
+        const sourceId = draggedJobId;
+        draggedJobId = null;
+        clearJobDropMarkers();
+        if (sourceId === card.dataset.jobId) return;
+        const moving = savedJobsData.find(j => j.id === sourceId);
+        if (!moving) return;
+        const rest = savedJobsData.filter(j => j.id !== sourceId);
+        let target = rest.findIndex(j => j.id === card.dataset.jobId);
+        if (target < 0) return;
+        if (after) target += 1;
+        rest.splice(target, 0, moving);
+        applyJobOrder(rest);
+      });
+    }
+
+    function moveScanJob(jobId, delta) {
+      const index = savedJobsData.findIndex(j => j.id === jobId);
+      const swap = index + delta;
+      if (index < 0 || swap < 0 || swap >= savedJobsData.length) return;
+      const next = savedJobsData.slice();
+      [next[index], next[swap]] = [next[swap], next[index]];
+      applyJobOrder(next);
+    }
+
+    async function applyJobOrder(ordered) {
+      savedJobsData = ordered;
+      renderScanJobs();
+      try {
+        const res = await fetch('/api/jobs/reorder', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ job_ids: ordered.map(j => j.id) })
+        });
+        if (!res.ok) throw new Error('HTTP ' + res.status);
       } catch (err) {
-        console.error('Failed to load scan jobs:', err);
+        console.error('Failed to save job order:', err);
+        await loadScanJobs();
       }
     }
 
@@ -1956,6 +2103,7 @@
       if (tab === 'samples') {
         samplesView.classList.remove('hidden');
         if (activeViewLabel) activeViewLabel.innerText = 'Offline Tree Dumps';
+        loadTreeDumps();
       } else if (tab === 'jobs') {
         if (jobsView) jobsView.classList.remove('hidden');
         if (activeViewLabel) activeViewLabel.innerText = 'Scan Jobs Manager';
@@ -2001,7 +2149,8 @@
     }
 
     function keepAllDuplicates() {
-      if (duplicatesData.length === 0) {
+      const partialItems = partialsData.some(p => (p.affected_items || []).length > 0);
+      if (duplicatesData.length === 0 && !partialItems) {
         alert('No duplicates loaded in the current report.');
         return;
       }
@@ -2012,6 +2161,41 @@
             selectedActions[path] = 'keep';
           }
         });
+      });
+      partialsData.forEach(p => {
+        (p.affected_items || []).forEach(it => {
+          const path = it.file_path || it.raw_name || it.work_name;
+          if (path) selectedActions[path] = 'keep';
+        });
+      });
+      renderActiveView();
+      updateActionBadge();
+    }
+
+    // Partials / Splits: a whole chapter has an integer number; 10.1, 10.2 are split parts.
+    function isWholeChapter(it) {
+      const n = Number(it && it.chapter_num);
+      return it && it.chapter_num !== null && it.chapter_num !== undefined && isFinite(n) && Number.isInteger(n);
+    }
+
+    function defaultPartialAction(issue, it) {
+      if (issue.issue_type === 'fractional_overlap') {
+        return isWholeChapter(it) ? 'keep' : 'move_archive';
+      }
+      return 'keep';
+    }
+
+    function applyPartialPreset(issueIndex, splitAction) {
+      const p = partialsData[issueIndex];
+      if (!p) return;
+      (p.affected_items || []).forEach(it => {
+        const path = it.file_path || it.raw_name || it.work_name;
+        if (!path) return;
+        if (splitAction === 'keep' || p.issue_type !== 'fractional_overlap') {
+          selectedActions[path] = 'keep';
+        } else {
+          selectedActions[path] = isWholeChapter(it) ? 'keep' : splitAction;
+        }
       });
       renderActiveView();
       updateActionBadge();
@@ -2065,34 +2249,46 @@
 
     async function loadCacheSettings() {
       const message = document.getElementById('cacheSettingsMessage');
+      const setText = (id, value) => { const el = document.getElementById(id); if (el) el.textContent = value; };
       try {
         const res = await fetch('/api/settings/cache');
         const data = await res.json();
-        const pathEl = document.getElementById('cachePathText');
-        const countEl = document.getElementById('cacheFileCount');
-        const sizeEl = document.getElementById('cacheSizeText');
-        if (pathEl) pathEl.textContent = data.path || '';
-        if (countEl) countEl.textContent = data.file_count || 0;
-        if (sizeEl) sizeEl.textContent = formatBytes(data.size_bytes);
-        if (message && !message.dataset.sticky) message.textContent = data.exists ? '' : 'Cache directory will be created on the first video scan.';
+        const sections = data.sections || {};
+        const image = sections.image || {};
+        const video = sections.video || {};
+        setText('cachePathText', data.path || '');
+        setText('cacheFileCount', data.file_count || 0);
+        setText('cacheSizeText', formatBytes(data.size_bytes));
+        setText('cacheImageEntries', Number(image.entry_count || 0).toLocaleString());
+        setText('cacheImageSize', formatBytes(image.size_bytes));
+        setText('cacheVideoFiles', Number(video.file_count || 0).toLocaleString());
+        setText('cacheVideoSize', formatBytes(video.size_bytes));
+        if (message && !message.dataset.sticky) message.textContent = data.exists ? '' : 'Cache directory will be created on the first hashing scan.';
       } catch (err) {
         if (message) message.textContent = 'Could not read the cache: ' + err.message;
       }
     }
 
-    async function clearCaches() {
+    async function clearCaches(kind) {
+      kind = kind || 'all';
       const message = document.getElementById('cacheSettingsMessage');
-      if (!confirm('Clear all cached fingerprints? Reports and scan jobs are kept. The next video scan will decode files again.')) {
-        return;
-      }
+      const prompts = {
+        image: 'Clear the image & archive hash cache? The next hashing scan will read every chapter again.',
+        video: 'Clear the video fingerprint cache? The next video scan will decode files again.',
+        all: 'Clear all caches? Reports and scan jobs are kept. The next scans will read every file again.'
+      };
+      if (!confirm(prompts[kind] || prompts.all)) return;
       try {
-        const res = await fetch('/api/settings/cache/clear', { method: 'POST' });
+        const res = await fetch('/api/settings/cache/clear', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ kind: kind })
+        });
         const data = await res.json();
         if (!res.ok) {
           if (message) message.textContent = data.error || 'Could not clear the cache.';
           return;
         }
-        if (message) message.textContent = `Cleared ${data.deleted_files || 0} cached files (${formatBytes(data.freed_bytes)}).`;
         await loadCacheSettings();
         if (message) message.textContent = `Cleared ${data.deleted_files || 0} cached files (${formatBytes(data.freed_bytes)}).`;
       } catch (err) {
@@ -2151,16 +2347,75 @@
         filtered.forEach(p => {
           const card = document.createElement('div');
           card.className = 'group-card partial-card';
-          const chip = wantMissing ? 'Missing chapters' : (p.issue_type || '');
+          const chip = wantMissing ? 'Missing chapters' : humanizeReason(p.issue_type || '');
+          const items = Array.isArray(p.affected_items) ? p.affected_items : [];
+          const isSplit = p.issue_type === 'fractional_overlap';
+          const pIdx = partialsData.indexOf(p);
+
+          const rowsHtml = items.map(it => {
+            const name = it.raw_name || it.work_name || '';
+            const path = it.file_path || name;
+            if (!path) return '';
+            if (!selectedActions[path]) {
+              selectedActions[path] = defaultPartialAction(p, it);
+            }
+            const curAction = selectedActions[path];
+            const edge = curAction === 'keep' ? 'action-keep' : (curAction === 'delete' ? 'action-delete' : 'action-archive');
+            let itemIdx = itemRegistry.indexOf(path);
+            if (itemIdx === -1) {
+              itemIdx = itemRegistry.length;
+              itemRegistry.push(path);
+            }
+            const roleChip = isSplit
+              ? (isWholeChapter(it) ? '<span class="chip chip-keep">Whole</span>' : '<span class="chip chip-archive">Split</span>')
+              : '';
+            const group = it.scanlator_group || it.scanlator || '';
+            return `
+              <div class="candidate-row ${edge}">
+                <div style="min-width:0;flex:1">
+                  <div class="inline-actions">
+                    <span class="file-name">${escapeHtml(name)}</span>
+                    ${roleChip}
+                  </div>
+                  <div class="meta-line">
+                    ${it.chapter_num !== null && it.chapter_num !== undefined ? `<span>Chapter: <strong>${escapeHtml(String(it.chapter_num))}</strong></span>` : ''}
+                    ${group ? `<span>Group: <strong>${escapeHtml(group)}</strong></span>` : ''}
+                    ${it.page_count ? `<span>Pages: <strong>${it.page_count}</strong></span>` : ''}
+                    ${it.volume_root ? `<span>Vol: <strong>${escapeHtml(it.volume_root)}</strong></span>` : ''}
+                  </div>
+                  <div class="path-row">
+                    <span class="path-text" title="${escapeHtml(path)}">${escapeHtml(path)}</span>
+                    <button type="button" class="btn-copy" data-path="${escapeHtml(path)}" onclick="copyCandidatePath(this)" title="Copy path">Copy</button>
+                  </div>
+                </div>
+                <div class="seg">
+                  <button type="button" onclick="setItemActionByIndex(${itemIdx}, 'keep', this)" class="${curAction === 'keep' ? 'is-keep' : ''}">Keep</button>
+                  <button type="button" onclick="setItemActionByIndex(${itemIdx}, 'move_archive', this)" class="${curAction === 'move_archive' ? 'is-archive' : ''}">Archive</button>
+                  <button type="button" onclick="setItemActionByIndex(${itemIdx}, 'delete', this)" class="${curAction === 'delete' ? 'is-delete' : ''}">Delete</button>
+                </div>
+              </div>
+            `;
+          }).join('');
+
+          const headButtons = items.length ? `
+            ${isSplit ? `<button type="button" onclick="applyPartialPreset(${pIdx}, 'move_archive')" title="Keep the whole chapter and archive the split parts" class="btn btn-sm btn-gold-ghost">Keep whole, archive splits</button>` : ''}
+            <button type="button" onclick="applyPartialPreset(${pIdx}, 'keep')" title="Keep every file in this card" class="btn btn-sm btn-ghost">Keep all</button>
+          ` : '';
+
           card.innerHTML = `
             <div class="group-head">
               <h3 class="group-title">${escapeHtml(p.series_name)}</h3>
-              <span class="chip chip-archive">${escapeHtml(chip)}</span>
+              <div class="group-head-right">
+                <span class="chip chip-archive">${escapeHtml(chip)}</span>
+                ${headButtons}
+              </div>
             </div>
             <p class="recommend">${escapeHtml(p.description)}</p>
+            ${rowsHtml ? `<div>${rowsHtml}</div>` : ''}
           `;
           container.appendChild(card);
         });
+        updateActionBadge();
         return;
       }
 
@@ -2304,6 +2559,13 @@
           const path = it.file_path || it.raw_name || it.work_name;
           const isKeeper = !!g.recommended_keep_path && (path === g.recommended_keep_path || (it.raw_name || '') === g.recommended_keep_path);
           selectedActions[path] = isKeeper ? 'keep' : chosen;
+        });
+      });
+      partialsData.forEach(p => {
+        if (p.issue_type !== 'fractional_overlap') return;
+        (p.affected_items || []).forEach(it => {
+          const path = it.file_path || it.raw_name || it.work_name;
+          if (path) selectedActions[path] = isWholeChapter(it) ? 'keep' : chosen;
         });
       });
       closeFloatingMenus();
@@ -2692,23 +2954,126 @@
       }
     }
 
-    async function parseSampleTree(sampleFilePath) {
-      document.getElementById('statusMessage').innerText = `Ingesting ${sampleFilePath}...`;
+    // =========================================================================
+    // OFFLINE TREE DUMPS (uploaded)
+    // =========================================================================
+    function setTreeDumpMessage(text, isError) {
+      const el = document.getElementById('treeDumpMessage');
+      if (!el) return;
+      el.textContent = text || '';
+      el.classList.toggle('text-delete', !!isError);
+    }
+
+    async function loadTreeDumps() {
+      const list = document.getElementById('treeDumpList');
+      const count = document.getElementById('treeDumpCount');
+      if (!list) return;
       try {
-        const res = await fetch('/api/parse-tree', {
+        const res = await fetch('/api/tree-dumps');
+        const data = await res.json();
+        const dumps = data.dumps || [];
+        if (count) count.innerText = dumps.length;
+        if (dumps.length === 0) {
+          list.innerHTML = '<div class="empty-state">No tree dumps uploaded yet. Upload a .txt listing above.</div>';
+          return;
+        }
+        list.innerHTML = dumps.map(d => {
+          const fn = encodeURIComponent(d.filename);
+          const kind = d.detected_type === 'manga' ? 'Manga hierarchy' : (d.detected_type === 'doujinshi' ? 'Doujinshi tree' : 'Tree dump');
+          const stats = [
+            d.line_count != null ? `${Number(d.line_count).toLocaleString()} lines` : '',
+            d.folder_count != null ? `${Number(d.folder_count).toLocaleString()} items` : '',
+            formatBytes(d.size_bytes)
+          ].filter(Boolean).join(' · ');
+          return `
+            <div class="sample-card">
+              <div>
+                <div class="kicker">${escapeHtml(kind)}</div>
+                <h3 class="report-filename" title="${escapeHtml(d.original_name || d.filename)}">${escapeHtml(d.filename)}</h3>
+                <p class="lead">${escapeHtml(stats)}</p>
+                <p class="hint mono">Uploaded ${escapeHtml(d.uploaded_at || '')}</p>
+              </div>
+              <div class="inline-actions">
+                <button type="button" onclick="parseTreeDump(decodeURIComponent('${fn}'))" class="btn btn-gold-ghost">Parse</button>
+                <button type="button" onclick="deleteTreeDump(decodeURIComponent('${fn}'))" class="btn btn-sm btn-danger-ghost">Delete</button>
+              </div>
+            </div>
+          `;
+        }).join('');
+      } catch (e) {
+        list.innerHTML = `<div class="empty-state">Could not load tree dumps: ${escapeHtml(String(e))}</div>`;
+      }
+    }
+
+    async function uploadTreeDump(parseAfter) {
+      const input = document.getElementById('treeDumpFile');
+      const typeSel = document.getElementById('treeDumpType');
+      const file = input && input.files && input.files[0];
+      if (!file) {
+        setTreeDumpMessage('Choose a .txt tree dump first.', true);
+        return;
+      }
+      const form = new FormData();
+      form.append('file', file);
+      form.append('tree_type', typeSel ? typeSel.value : 'auto');
+      setTreeDumpMessage(`Uploading ${file.name}...`);
+      try {
+        const res = await fetch('/api/tree-dumps', { method: 'POST', body: form });
+        const data = await res.json();
+        if (!res.ok) {
+          setTreeDumpMessage(data.error || 'Upload failed.', true);
+          return;
+        }
+        input.value = '';
+        setTreeDumpMessage(`Uploaded ${data.dump.filename}.`);
+        await loadTreeDumps();
+        if (parseAfter) await parseTreeDump(data.dump.filename);
+      } catch (e) {
+        setTreeDumpMessage('Upload failed: ' + e, true);
+      }
+    }
+
+    async function parseTreeDump(filename) {
+      const typeSel = document.getElementById('treeDumpType');
+      document.getElementById('statusMessage').innerText = `Ingesting ${filename}...`;
+      setTreeDumpMessage(`Parsing ${filename}...`);
+      try {
+        const res = await fetch(`/api/tree-dumps/${encodeURIComponent(filename)}/parse`, {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ file_path: sampleFilePath })
+          body: JSON.stringify({ tree_type: typeSel ? typeSel.value : 'auto' })
         });
         const data = await res.json();
         await fetchLogs();
+        if (!res.ok || data.status !== 'success') {
+          setTreeDumpMessage(data.error || 'Parsing failed.', true);
+          return;
+        }
+        setTreeDumpMessage('');
+        selectedActions = {};
         await fetchState();
         await loadData();
         await loadReportsAndHistory();
         reportSubFilter = data.type || 'all';
         switchTab('report');
       } catch (e) {
-        alert('Failed parsing tree: ' + e);
+        setTreeDumpMessage('Parsing failed: ' + e, true);
+      }
+    }
+
+    async function deleteTreeDump(filename) {
+      if (!confirm(`Delete uploaded tree dump '${filename}'?`)) return;
+      try {
+        const res = await fetch(`/api/tree-dumps/${encodeURIComponent(filename)}`, { method: 'DELETE' });
+        const data = await res.json();
+        if (!res.ok) {
+          setTreeDumpMessage(data.error || 'Delete failed.', true);
+          return;
+        }
+        setTreeDumpMessage(`Deleted ${filename}.`);
+        await loadTreeDumps();
+      } catch (e) {
+        setTreeDumpMessage('Delete failed: ' + e, true);
       }
     }
 

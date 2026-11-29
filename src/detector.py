@@ -169,7 +169,10 @@ def detect_manga_partials(
         integers_present = set(int(n) for n in num_to_ch.keys() if n.is_integer())
         decimals_present = set(n for n in num_to_ch.keys() if not n.is_integer())
 
-        for dec in decimals_present:
+        # One issue per parent chapter: Chapter 1 with 1.1 and 1.2 is a single card.
+        splits_by_parent: Dict[int, List[float]] = defaultdict(list)
+        verified_halves: set = set()
+        for dec in sorted(decimals_present):
             parent_int = int(dec)
             if parent_int in integers_present:
                 # Chapters ending in .5 are usually volume specials/omake, not partial split chapters.
@@ -199,19 +202,29 @@ def detect_manga_partials(
                                     pass
                         if not is_visual_duplicate:
                             continue
+                        verified_halves.add(dec)
 
-                issues.append(
-                    PartialIssue(
-                        issue_id=f"part_{uuid.uuid4().hex[:8]}",
-                        series_name=series_display,
-                        issue_type="fractional_overlap",
-                        description=(
-                            f"Sub-chapter {dec:g} coexists with consolidated Chapter {parent_int}."
-                            + (" [Visual Verification: Confirmed duplicate artwork]" if is_half_chapter else "")
-                        ),
-                        affected_items=[c.to_dict() for c in (full_chapters + fractional_chapters)]
-                    )
+                splits_by_parent[parent_int].append(dec)
+
+        for parent_int in sorted(splits_by_parent):
+            split_nums = splits_by_parent[parent_int]
+            full_chapters = num_to_ch.get(float(parent_int), [])
+            split_chapters = [c for dec in split_nums for c in num_to_ch.get(dec, [])]
+            listed = ", ".join(f"{dec:g}" for dec in split_nums)
+            noun = "Sub-chapter" if len(split_nums) == 1 else "Sub-chapters"
+            verb = "coexists" if len(split_nums) == 1 else "coexist"
+            issues.append(
+                PartialIssue(
+                    issue_id=f"part_{uuid.uuid4().hex[:8]}",
+                    series_name=series_display,
+                    issue_type="fractional_overlap",
+                    description=(
+                        f"{noun} {listed} {verb} with consolidated Chapter {parent_int}."
+                        + (" [Visual Verification: Confirmed duplicate artwork]" if any(d in verified_halves for d in split_nums) else "")
+                    ),
+                    affected_items=[c.to_dict() for c in (full_chapters + split_chapters)]
                 )
+            )
 
         # 3. Low page count ratio compared to duplicate releases
         for ch_num, ch_list in num_to_ch.items():

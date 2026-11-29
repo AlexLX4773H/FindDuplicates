@@ -9,6 +9,7 @@ import os
 import json
 import uuid
 import re
+import threading
 from pathlib import Path
 from typing import List, Dict, Any, Optional
 from datetime import datetime
@@ -109,6 +110,8 @@ class ScanJobManager:
 
     def __init__(self, filename: str = "scan_jobs.json"):
         self.filename = filename
+        # Guards read-modify-write cycles; the scan thread and HTTP handlers both save jobs.
+        self._lock = threading.RLock()
 
     def _get_storage_path(self) -> Path:
         """Resolves persistent storage path inside reports directory or workspace."""
@@ -191,7 +194,7 @@ class ScanJobManager:
                 return j
         return None
 
-    def create_job(self, payload: ScanJobCreatePayload) -> Dict[str, Any]:
+    def _create_job_unlocked(self, payload: ScanJobCreatePayload) -> Dict[str, Any]:
         """Creates and persists a new user-defined scan job."""
         jobs = self.list_jobs()
         clean_paths = [p.strip() for p in payload.paths if p.strip()]
@@ -226,7 +229,7 @@ class ScanJobManager:
         self._save_all(jobs)
         return new_job
 
-    def update_job(self, job_id: str, payload: ScanJobUpdatePayload) -> Optional[Dict[str, Any]]:
+    def _update_job_unlocked(self, job_id: str, payload: ScanJobUpdatePayload) -> Optional[Dict[str, Any]]:
         """Updates an existing scan job's configuration."""
         jobs = self.list_jobs()
         target_job = None
@@ -269,7 +272,7 @@ class ScanJobManager:
         self._save_all(jobs)
         return target_job
 
-    def delete_job(self, job_id: str) -> bool:
+    def _delete_job_unlocked(self, job_id: str) -> bool:
         """Deletes a job by ID."""
         jobs = self.list_jobs()
         initial_len = len(jobs)
@@ -279,7 +282,7 @@ class ScanJobManager:
             return True
         return False
 
-    def update_job_run_status(
+    def _update_job_run_status_unlocked(
         self,
         job_id: str,
         status: str,
@@ -301,7 +304,7 @@ class ScanJobManager:
                 break
         self._save_all(jobs)
 
-    def mark_stale_running_jobs(self) -> int:
+    def _mark_stale_running_jobs_unlocked(self) -> int:
         """A process restart cannot still be scanning. Clear leftover running flags."""
         jobs = self.list_jobs()
         changed = 0
@@ -312,6 +315,51 @@ class ScanJobManager:
         if changed:
             self._save_all(jobs)
         return changed
+
+    def create_job(self, payload: ScanJobCreatePayload) -> Dict[str, Any]:
+        with self._lock:
+            return self._create_job_unlocked(payload)
+
+    def update_job(self, job_id: str, payload: ScanJobUpdatePayload) -> Optional[Dict[str, Any]]:
+        with self._lock:
+            return self._update_job_unlocked(job_id, payload)
+
+    def delete_job(self, job_id: str) -> bool:
+        with self._lock:
+            return self._delete_job_unlocked(job_id)
+
+    def update_job_run_status(
+        self,
+        job_id: str,
+        status: str,
+        report_file: Optional[str] = None,
+        duplicates_count: int = 0,
+        duration_seconds: Optional[float] = None,
+    ) -> None:
+        with self._lock:
+            self._update_job_run_status_unlocked(job_id, status, report_file, duplicates_count, duration_seconds)
+
+    def mark_stale_running_jobs(self) -> int:
+        with self._lock:
+            return self._mark_stale_running_jobs_unlocked()
+
+    def reorder_jobs(self, job_ids: List[str]) -> List[Dict[str, Any]]:
+        """
+        Saves jobs in the given order. Jobs not named keep their relative
+        order after the named ones; unknown ids are ignored.
+        """
+        with self._lock:
+            jobs = self.list_jobs()
+            by_id = {j.get("id"): j for j in jobs}
+            ordered: List[Dict[str, Any]] = []
+            seen = set()
+            for job_id in job_ids or []:
+                if job_id in by_id and job_id not in seen:
+                    ordered.append(by_id[job_id])
+                    seen.add(job_id)
+            ordered.extend(j for j in jobs if j.get("id") not in seen)
+            self._save_all(ordered)
+            return ordered
 
 
 # Global singleton instance

@@ -63,6 +63,15 @@ def test_partials_half_chapters():
     split_10_flagged = any("10.1" in i.description for i in fractional_issues)
     assert split_10_flagged, "Real split chapter 10.1 was not detected"
 
+    # Several splits of one chapter are reported as a single issue listing all parts.
+    with_two_splits = chapters + [
+        ChapterItem(raw_name="Series_Ch.10.2 - Part 2", series_name="Test Series", chapter_num=10.2, chapter_raw="10.2", is_archive=False),
+    ]
+    merged = [i for i in detect_manga_partials(with_two_splits, check_mode="name") if i.issue_type == "fractional_overlap"]
+    assert len(merged) == 1, f"Expected one merged split issue, got {[i.description for i in merged]}"
+    assert "10.1, 10.2" in merged[0].description
+    assert [it["chapter_num"] for it in merged[0].affected_items] == [10.0, 10.1, 10.2]
+
     # Test when checking with check_mode="image" (ensure os.path and image verification logic execute cleanly without NameError)
     issues_by_image = detect_manga_partials(chapters, check_mode="image")
     assert isinstance(issues_by_image, list)

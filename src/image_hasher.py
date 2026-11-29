@@ -5,6 +5,7 @@ loose image folders or streamed from .cbz / .zip archive headers without full ex
 """
 
 import hashlib
+import json
 import os
 import re
 import zipfile
@@ -192,38 +193,18 @@ def verify_chapter_similarity(path_a: str, path_b: str, threshold: int = 12) -> 
     Compare story pages of two chapters.
     Distance <= threshold (default 12) is the same artwork, including rescans.
     A credits page is ignored when other pages exist, so a different title card
-    does not hide a matching chapter.
+    does not hide a matching chapter. Page hashes come from the cache when the
+    chapter is unchanged.
     Returns: (is_duplicate, hamming_distance, explanation)
     """
     if not HAS_IMAGE_DEPS:
         return False, 999, "imagehash/Pillow libraries not installed"
 
-    samples_a = sample_page_indices(count_images(path_a))
-    samples_b = sample_page_indices(count_images(path_b))
-    if not samples_a or not samples_b:
+    sig_a = perceptual_signature(path_a)
+    sig_b = perceptual_signature(path_b)
+    if not sig_a or not sig_b:
         return False, 999, "Could not extract page images for visual comparison"
-
-    judged: List[Tuple[int, int]] = []
-    for index_a, index_b in zip(samples_a, samples_b):
-        hash_a = compute_perceptual_hash(path_a, index_a)
-        hash_b = compute_perceptual_hash(path_b, index_b)
-        if not hash_a or not hash_b:
-            continue
-        dist = compute_hamming_distance(hash_a, hash_b)
-        if dist is None:
-            continue
-        judged.append((index_a, dist))
-
-    if not judged:
-        return False, 999, "Could not extract page images for visual comparison"
-
-    story = [dist for index, dist in judged if index != 0] or [dist for _, dist in judged]
-    story_sorted = sorted(story)
-    median = story_sorted[len(story_sorted) // 2]
-    is_match = median <= threshold
-    if is_match:
-        return True, median, f"Visual match verified (Hamming distance: {median})"
-    return False, median, f"Visual mismatch (Hamming distance: {median} > {threshold})"
+    return compare_signatures(sig_a, sig_b, threshold)
 
 
 def cluster_visually_matching_items(items: List[dict], threshold: int = 12) -> Tuple[List[Tuple[List[dict], int, str]], str]:
@@ -243,14 +224,20 @@ def cluster_visually_matching_items(items: List[dict], threshold: int = 12) -> T
             i = parent[i]
         return i
 
+    # One signature per chapter (cached on disk), then pairwise comparisons.
+    signatures = [perceptual_signature(it["file_path"]) if HAS_IMAGE_DEPS else None for it in usable]
+
     pair_distance: Dict[Tuple[int, int], int] = {}
     compared = 0
     unreadable = 0
     for i in range(len(usable)):
         for j in range(i + 1, len(usable)):
-            match, dist, expl = verify_chapter_similarity(
-                usable[i]["file_path"], usable[j]["file_path"], threshold
-            )
+            if not HAS_IMAGE_DEPS:
+                match, dist, expl = False, 999, "imagehash/Pillow libraries not installed"
+            elif not signatures[i] or not signatures[j]:
+                match, dist, expl = False, 999, "Could not extract page images for visual comparison"
+            else:
+                match, dist, expl = compare_signatures(signatures[i], signatures[j], threshold)
             compared += 1
             if "Could not extract" in expl or "not installed" in expl:
                 unreadable += 1
@@ -295,12 +282,24 @@ def perceptual_signature(item_path: str) -> Optional[List[Tuple[int, Optional[st
     """
     if not HAS_IMAGE_DEPS:
         return None
+    from src import image_cache
+
+    token = image_cache.content_token(item_path)
+    cached = image_cache.get(item_path, "dhash_sig", token) if token else None
+    if cached:
+        try:
+            return [(int(index), digest) for index, digest in json.loads(cached)]
+        except (ValueError, TypeError):
+            pass
+
     samples = sample_page_indices(count_images(item_path))
     if not samples:
         return None
     signature = [(index, compute_perceptual_hash(item_path, index)) for index in samples]
     if not any(digest for _, digest in signature):
         return None
+    if token:
+        image_cache.put(item_path, "dhash_sig", token, json.dumps(signature))
     return signature
 
 
@@ -429,7 +428,21 @@ def folder_content_fingerprint(item_path: str) -> Optional[str]:
     """
     SHA-256 of every image file, folded in relative-name order.
     Identical bytes match. A re-encoded page does not.
+    Cached per path while file sizes and modification times are unchanged.
     """
+    from src import image_cache
+
+    token = image_cache.content_token(item_path)
+    cached = image_cache.get(item_path, "sha256", token) if token else None
+    if cached:
+        return cached
+    result = _compute_content_fingerprint(item_path)
+    if result and token:
+        image_cache.put(item_path, "sha256", token, result)
+    return result
+
+
+def _compute_content_fingerprint(item_path: str) -> Optional[str]:
     payloads = _image_payloads(item_path)
     if not payloads:
         return None
