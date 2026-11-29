@@ -75,7 +75,7 @@ def retain_visual_matches(groups: List[DuplicateGroup], threshold: int = 12, pro
     story pages are the same artwork. Name collisions with different pages
     are left out of the visual report.
     """
-    from src.image_hasher import cluster_visually_matching_items
+    from src.image_hasher import MIN_PAGE_MATCH_RATIO, cluster_visually_matching_items
 
     def log(message: str, level: str = "HASH") -> None:
         if progress_callback:
@@ -84,7 +84,11 @@ def retain_visual_matches(groups: List[DuplicateGroup], threshold: int = 12, pro
     kept: List[DuplicateGroup] = []
     different = 0
     unreadable = 0
-    log(f"Visually checking {len(groups)} name-matched groups (story pages, Hamming <= {threshold})...", "HASH")
+    log(
+        f"Visually checking {len(groups)} name-matched groups "
+        f"(every page, Hamming <= {threshold}, at least {round(MIN_PAGE_MATCH_RATIO * 100)}% of pages must match)...",
+        "HASH",
+    )
 
     for group in groups:
         clusters, status = cluster_visually_matching_items(group.items, threshold)
@@ -436,12 +440,17 @@ def detect_visual_duplicates(
     Chapter numbers and folder names are not used. Manga comparisons stay
     inside one series; doujinshi comparisons cover the whole scan.
     """
-    from src.image_hasher import cluster_by_perceptual_signature
+    from src.image_hasher import MIN_PAGE_MATCH_RATIO, cluster_by_perceptual_signature
 
     def log(message: str, level: str = "HASH") -> None:
         if progress_callback:
             progress_callback(message, level)
 
+    log(
+        f"Visual rule: a page matches at Hamming <= {threshold}; "
+        f"at least {round(MIN_PAGE_MATCH_RATIO * 100)}% of pages must match.",
+        "HASH",
+    )
     if target_type == "manga":
         pools: Dict[str, List[dict]] = defaultdict(list)
         for item in items:

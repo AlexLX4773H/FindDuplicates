@@ -34,7 +34,8 @@ Includes a modern **Interactive Web Dashboard** inside Docker and CasaOS allowin
   - Automatically collapses leaf chapter subfolders (`_chapter`, `Chapter`, `<artist>_chapter`) into their parent doujinshi works.
   - Matches by Circle/Artist, Event, Japanese/English dual titles, and tags (`[Decensored]`, `[Digital]`).
 - 👁️ **Visual Perceptual Hashing (dHash / pHash)**:
-  - Compares Page 1/Cover, Mid-page, and Last-page hashes to verify identical artwork across different scanlations or translated titles.
+  - Compares the dHash of every page to verify identical artwork across different scanlations or translated titles.
+  - Two releases are a duplicate only when at least 80% of pages match (counted against the release with more pages). A shared cover, credits or end page is not enough.
 - 📂 **Offline Tree Dump Parser**:
   - Ingests raw text files generated via `tree /a` or `tree /f` (like `sample_data/Manga/manga.txt` or `sample_data/H/h_new_b2.txt`) for instant analysis without mounting physical storage.
 - 🐳 **CasaOS & Docker Native**:

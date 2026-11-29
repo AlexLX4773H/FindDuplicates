@@ -1310,11 +1310,17 @@ def _run_background_scan(target: str, mode: str, paths: Optional[List[str]], man
         if ref_targets:
             add_scan_log(f"Reference directories ({len(ref_targets)}): {[str(p) for p in ref_targets]}", "INFO")
 
+        # Results of this scan only. STATE is replaced after the report is written,
+        # so a report never carries groups from an earlier run, and a failed or
+        # cancelled scan leaves the loaded report as it was.
+        manga_dupes: List[DuplicateGroup] = []
+        doujin_dupes: List[DuplicateGroup] = []
+        video_dupes: List[DuplicateGroup] = []
+        partials: List[PartialIssue] = []
+        total_scanned = 0
+
         v_targets: List[Path] = []
         if target == "video":
-            STATE["manga_duplicates"] = []
-            STATE["doujinshi_duplicates"] = []
-            STATE["manga_partials"] = []
             v_targets = [normalize_path(p) for p in (paths or []) if p and str(p).strip()]
             if not v_targets:
                 raise ValueError("At least one video directory is required.")
@@ -1327,18 +1333,15 @@ def _run_background_scan(target: str, mode: str, paths: Optional[List[str]], man
                 else:
                     add_scan_log(f"Video directory not found or unmounted: {vp}", "WARN")
             add_scan_log(f"Running near-duplicate scan on {len(videos)} videos...", "INFO")
-            dupes = detect_video_duplicates(
+            video_dupes = detect_video_duplicates(
                 videos,
                 progress_callback=lambda msg, lvl="HASH": add_scan_log(msg, lvl),
             )
-            STATE["video_duplicates"] = dupes
-            STATE["total_scanned"] = len(videos)
+            total_scanned = len(videos)
             add_scan_log(
-                f"Detected {len(dupes)} video duplicate groups.",
-                "SUCCESS" if dupes else "INFO",
+                f"Detected {len(video_dupes)} video duplicate groups.",
+                "SUCCESS" if video_dupes else "INFO",
             )
-        else:
-            STATE["video_duplicates"] = []
 
         # 1. Scan Manga
         if target in ("manga", "all"):
@@ -1379,7 +1382,6 @@ def _run_background_scan(target: str, mode: str, paths: Optional[List[str]], man
                     chapters,
                     progress_callback=lambda msg, lvl="SCAN": add_scan_log(msg, lvl),
                 )
-                STATE["doujinshi_duplicates"] = []
             else:
                 unnumbered = [c for c in chapters if c.chapter_num is None]
                 if unnumbered:
@@ -1399,9 +1401,9 @@ def _run_background_scan(target: str, mode: str, paths: Optional[List[str]], man
                         progress_callback=lambda msg, lvl="HASH": add_scan_log(msg, lvl),
                     )
 
-            STATE["manga_duplicates"] = dupes
-            STATE["manga_partials"] = parts
-            STATE["total_scanned"] = len(chapters)
+            manga_dupes = dupes
+            partials = parts
+            total_scanned += len(chapters)
 
         # 2. Scan Doujinshi
         if target in ("doujinshi", "all"):
@@ -1467,17 +1469,14 @@ def _run_background_scan(target: str, mode: str, paths: Optional[List[str]], man
                         progress_callback=lambda msg, lvl="HASH": add_scan_log(msg, lvl),
                     )
 
-            STATE["doujinshi_duplicates"] = dupes
-            if target == "doujinshi":
-                STATE["total_scanned"] = len(works)
-            else:
-                STATE["total_scanned"] += len(works)
+            doujin_dupes = dupes
+            total_scanned += len(works)
 
         # Auto-export updated reports
         reports_dir = Path(cfg.get("output", {}).get("report_directory", "./reports")).resolve()
         reports_dir.mkdir(parents=True, exist_ok=True)
-        all_dupes = STATE["manga_duplicates"] + STATE["doujinshi_duplicates"] + STATE.get("video_duplicates", [])
-        all_parts = STATE["manga_partials"]
+        all_dupes = manga_dupes + doujin_dupes + video_dupes
+        all_parts = partials
 
         effective_job_name = job_name or f"Manual {target.capitalize()} Scan"
         scanned_roots = v_targets if target == "video" else (m_targets + d_targets)
@@ -1504,10 +1503,16 @@ def _run_background_scan(target: str, mode: str, paths: Optional[List[str]], man
         add_scan_log(f"Generating reports in '{reports_dir}' ({primary_rep_json})...", "INFO")
         export_json(all_dupes, all_parts, str(reports_dir / primary_rep_json), extra_meta=report_meta)
         export_csv(all_dupes, str(reports_dir / primary_rep_csv))
-        export_html(all_dupes, all_parts, STATE["total_scanned"], str(reports_dir / primary_rep_html))
+        export_html(all_dupes, all_parts, total_scanned, str(reports_dir / primary_rep_html))
 
         add_scan_log(f"Saved {primary_rep_json}, {primary_rep_csv}, and {primary_rep_html}", "SUCCESS")
 
+        # The Resolution Window now shows exactly what this report contains.
+        STATE["manga_duplicates"] = manga_dupes
+        STATE["manga_partials"] = partials
+        STATE["doujinshi_duplicates"] = doujin_dupes
+        STATE["video_duplicates"] = video_dupes
+        STATE["total_scanned"] = total_scanned
         STATE["last_scan_time"] = datetime.now().isoformat()
         STATE["loaded_report_name"] = primary_rep_json
 
@@ -1524,7 +1529,7 @@ def _run_background_scan(target: str, mode: str, paths: Optional[List[str]], man
         record_run_history(
             target=target,
             mode=mode,
-            total_scanned=STATE['total_scanned'],
+            total_scanned=total_scanned,
             duplicates_count=len(all_dupes),
             partials_count=len(all_parts),
             duration_sec=elapsed,
@@ -1543,12 +1548,12 @@ def _run_background_scan(target: str, mode: str, paths: Optional[List[str]], man
             )
         else:
             STATE["status_message"] = (
-                f"Scan finished in {elapsed}s: {len(STATE['manga_duplicates'])} manga, "
-                f"{len(STATE['doujinshi_duplicates'])} doujinshi, and "
-                f"{len(STATE.get('video_duplicates', []))} video duplicate groups detected."
+                f"Scan finished in {elapsed}s: {len(manga_dupes)} manga, "
+                f"{len(doujin_dupes)} doujinshi, and "
+                f"{len(video_dupes)} video duplicate groups detected."
             )
             add_scan_log(
-                f"🎉 Scan job completed in {elapsed}s! Scanned {STATE['total_scanned']} items. Found {len(all_dupes)} duplicate groups.",
+                f"🎉 Scan job completed in {elapsed}s! Scanned {total_scanned} items. Found {len(all_dupes)} duplicate groups.",
                 "SUCCESS"
             )
         STATE["scan_progress"] = "Scan finished successfully."

@@ -943,6 +943,8 @@
     let filteredGroups = [];
     let itemRegistry = [];
     let selectedActions = {};
+    // Report the current choices belong to. Undefined until the first state poll.
+    let reviewedReportName;
     let latestState = null;
     let isScanning = false;
     let isExecutingActions = false;
@@ -1125,6 +1127,7 @@
         const res = await fetch('/api/state');
         const data = await res.json();
         latestState = data;
+        if (reviewedReportName === undefined) reviewedReportName = data.loaded_report_name || null;
         const wasScanning = isScanning;
         const wasExecutingActions = isExecutingActions;
         isScanning = data.is_scanning;
@@ -1253,6 +1256,13 @@
         ]);
         duplicatesData = await dupesRes.json();
         partialsData = await partsRes.json();
+        if (latestState) {
+          const loadedReport = latestState.loaded_report_name || null;
+          if (loadedReport !== reviewedReportName) {
+            resetReviewSession();
+            reviewedReportName = loadedReport;
+          }
+        }
         updateReportCounters();
         renderActiveView();
         updateActionBadge();
@@ -1264,6 +1274,15 @@
     // =========================================================================
     // SAVED REPORTS & DISCARD LOGIC
     // =========================================================================
+
+    // Keep / archive / delete choices belong to one report. Clear them whenever
+    // a different report replaces the Resolution Window.
+    function resetReviewSession() {
+      selectedActions = {};
+      itemRegistry = [];
+      filteredGroups = [];
+      updateActionBadge();
+    }
 
     async function discardActiveReport() {
       const activeBadge = document.getElementById('activeReportNameBadge');
@@ -1285,11 +1304,8 @@
         if (res.ok) {
           duplicatesData = [];
           partialsData = [];
-          itemRegistry = [];
-          filteredGroups = [];
-          selectedActions = {};
+          resetReviewSession();
           updateReportCounters();
-          updateActionBadge();
           updateActiveReportLinks(null);
           await fetchState();
           const container = document.getElementById('cardsContainer');
@@ -2307,7 +2323,10 @@
       if (!match) return { text: raw, pill: '' };
       const detail = match[1].trim();
       const ham = detail.match(/hamming distance:\s*(\d+)/i);
-      const pill = ham ? ('Visual Match · Hamming ' + ham[1]) : detail;
+      const pages = detail.match(/(\d+)\/(\d+) pages match \((\d+)%\)/i);
+      let pill = detail;
+      if (pages && ham) pill = 'Visual Match · ' + pages[3] + '% pages · Hamming ' + ham[1];
+      else if (ham) pill = 'Visual Match · Hamming ' + ham[1];
       const stripped = raw.replace(match[0], '').replace(/\s{2,}/g, ' ').trim();
       return { text: stripped || detail, pill: pill };
     }
@@ -3050,7 +3069,7 @@
           return;
         }
         setTreeDumpMessage('');
-        selectedActions = {};
+        resetReviewSession();
         await fetchState();
         await loadData();
         await loadReportsAndHistory();

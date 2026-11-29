@@ -119,8 +119,108 @@ def test_exact_hash_rejects_reencoded_images():
         assert visual_names == {"copy-a", "softer-jpeg"}
 
 
+def _page(seed: int) -> Image.Image:
+    """A page whose dHash is set by a seeded 9x8 grid, so two seeds differ by about 32 bits."""
+    import random
+
+    rng = random.Random(seed)
+    img = Image.new("L", (180, 160))
+    draw = ImageDraw.Draw(img)
+    for row in range(8):
+        for col in range(9):
+            draw.rectangle((col * 20, row * 20, col * 20 + 19, row * 20 + 19), fill=rng.randrange(256))
+    return img.convert("RGB")
+
+
+def _work(folder: Path, seeds):
+    folder.mkdir(parents=True)
+    for i, seed in enumerate(seeds):
+        _page(seed).save(folder / f"{i:03d}.png")
+
+
+def _doujin_item(name: str, folder: Path, pages: int) -> dict:
+    return {"raw_name": name, "work_name": name, "file_path": str(folder), "page_count": pages, "file_size_bytes": pages}
+
+
+def test_shared_sample_pages_are_not_a_match():
+    # Same uploader: cover, credits and end card are shared. Pages 2-8 are different stories.
+    # The old check sampled pages 1, 5 and 9, so two of three matched and the median was 0.
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        work_a = root / "7 - Graduation"
+        work_b = root / "9 - Sotsugyou"
+        _work(work_a, [1, 2] + list(range(100, 107)) + [3])
+        _work(work_b, [1, 2] + list(range(200, 207)) + [3])
+
+        match, _dist, expl = verify_chapter_similarity(str(work_a), str(work_b))
+        assert not match, expl
+
+        items = [_doujin_item("7 - Graduation", work_a, 10), _doujin_item("9 - Sotsugyou", work_b, 10)]
+        assert detect_visual_duplicates(items, target_type="doujinshi") == []
+
+        group = DuplicateGroup(
+            group_id="doujin_test",
+            target_type="doujinshi",
+            title="Graduation",
+            sub_title="Uncredited",
+            category=DuplicateCategory.CROSS_DIRECTORY,
+            items=items,
+            recommendation="Identical work found in multiple locations.",
+            recommended_keep_path=str(work_a),
+        )
+        assert retain_visual_matches([group]) == []
+
+
+def test_eighty_percent_threshold():
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        base = root / "base"
+        eight = root / "eight_shared"
+        seven = root / "seven_shared"
+        _work(base, list(range(10)))
+        _work(eight, list(range(8)) + [300, 301])
+        _work(seven, list(range(7)) + [400, 401, 402])
+
+        match, _dist, expl = verify_chapter_similarity(str(base), str(eight))
+        assert match, expl
+        assert "8/10 pages match (80%)" in expl, expl
+
+        no_match, _dist, expl_bad = verify_chapter_similarity(str(base), str(seven))
+        assert not no_match, expl_bad
+
+        items = [
+            _doujin_item("base", base, 10),
+            _doujin_item("eight", eight, 10),
+            _doujin_item("seven", seven, 10),
+        ]
+        groups = detect_visual_duplicates(items, target_type="doujinshi")
+        assert len(groups) == 1, groups
+        assert {it["raw_name"] for it in groups[0].items} == {"base", "eight"}
+        assert "pages match" in groups[0].recommendation
+
+
+def test_extra_pages_lower_the_ratio():
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        base = root / "base"
+        plus_two = root / "plus_two_credits"
+        plus_six = root / "plus_six_omake"
+        _work(base, list(range(20)))
+        _work(plus_two, list(range(20)) + [500, 501])
+        _work(plus_six, list(range(20)) + list(range(600, 606)))
+
+        match, _dist, expl = verify_chapter_similarity(str(base), str(plus_two))
+        assert match, expl  # 20/22 = 91%
+
+        no_match, _dist, expl_bad = verify_chapter_similarity(str(base), str(plus_six))
+        assert not no_match, expl_bad  # 20/26 = 77%
+
+
 if __name__ == "__main__":
     test_visual_scan_drops_name_only_collisions()
     test_visual_similarity_ignores_chapter_names()
     test_exact_hash_rejects_reencoded_images()
+    test_shared_sample_pages_are_not_a_match()
+    test_eighty_percent_threshold()
+    test_extra_pages_lower_the_ratio()
     print("ok")

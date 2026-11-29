@@ -87,6 +87,17 @@ def test_perceptual_signature_is_cached(cache_dir, tmp_path, monkeypatch, make):
     assert calls["n"] == hashed
 
 
+@pytest.mark.parametrize("make", [_folder_chapter, _archive_chapter])
+def test_page_hashes_are_cached(cache_dir, tmp_path, monkeypatch, make):
+    item = make(tmp_path)
+    calls = _count_calls(monkeypatch, "_compute_page_hashes")
+    first = image_hasher.page_hashes(str(item))
+    second = image_hasher.page_hashes(str(item))
+    assert first and len(first) == 4 and all(first)
+    assert second == first
+    assert calls["n"] == 1
+
+
 def test_replaced_page_invalidates_folder_entry(cache_dir, tmp_path, monkeypatch):
     chapter = _folder_chapter(tmp_path)
     first = image_hasher.folder_content_fingerprint(str(chapter))
