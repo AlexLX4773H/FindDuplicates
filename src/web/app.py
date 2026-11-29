@@ -747,10 +747,26 @@ def check_paths(payload: PathCheckPayload):
     }
 
 
+def _job_with_report_state(job: Dict[str, Any], rep_dir: Path) -> Dict[str, Any]:
+    """
+    A job whose last report file is gone (deleted in the app or on disk) shows no
+    result count and no report link. The saved job itself is not changed.
+    """
+    report = job.get("last_report_file")
+    if not report or (rep_dir / report).is_file():
+        return job
+    shown = dict(job)
+    shown["last_report_file"] = None
+    shown["last_duplicates_count"] = None
+    shown["report_deleted"] = True
+    return shown
+
+
 @app.get("/api/jobs")
 def get_scan_jobs():
     """Returns all user-configured scan jobs."""
-    return {"jobs": job_manager.list_jobs()}
+    rep_dir = Path(load_config().get("output", {}).get("report_directory", "./reports")).resolve()
+    return {"jobs": [_job_with_report_state(job, rep_dir) for job in job_manager.list_jobs()]}
 
 
 @app.post("/api/jobs")
@@ -781,7 +797,8 @@ def get_scan_job(job_id: str):
     job = job_manager.get_job(job_id)
     if not job:
         return JSONResponse(status_code=404, content={"error": f"Job not found: {job_id}"})
-    return {"job": job}
+    rep_dir = Path(load_config().get("output", {}).get("report_directory", "./reports")).resolve()
+    return {"job": _job_with_report_state(job, rep_dir)}
 
 
 @app.put("/api/jobs/{job_id}")

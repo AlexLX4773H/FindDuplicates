@@ -1564,6 +1564,8 @@
         let statusBadge = '<span class="hint">Never executed</span>';
         if (liveJob) {
           statusBadge = '<span class="text-gold scanning-pulse">Running now...</span>';
+        } else if (job.last_status === 'completed' && job.report_deleted) {
+          statusBadge = '<span class="hint" title="The report from this run was deleted. Run the job again for new results.">Completed · report deleted</span>';
         } else if (job.last_status === 'completed') {
           const resultLabel = job.mode === 'missing'
             ? `${job.last_duplicates_count || 0} series with gaps`

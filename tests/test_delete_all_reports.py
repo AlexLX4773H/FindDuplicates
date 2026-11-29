@@ -95,6 +95,57 @@ def test_delete_all_with_no_reports_is_harmless():
             STATE.update(saved)
 
 
+def test_scan_jobs_stop_showing_results_of_deleted_reports(monkeypatch):
+    saved = _snapshot()
+    with tempfile.TemporaryDirectory() as tmp:
+        report_dir = Path(tmp) / "reports"
+        report_dir.mkdir()
+        _write_report(report_dir, "manga_1_20261129_140837_report")
+        _write_report(report_dir, "manga_a2_20261129_141042_report")
+        jobs = [
+            {"id": "job_manga_1", "name": "Manga_1", "last_status": "completed",
+             "last_report_file": "manga_1_20261129_140837_report.json", "last_duplicates_count": 38},
+            {"id": "job_manga_a2", "name": "Manga_A2", "last_status": "completed",
+             "last_report_file": "manga_a2_20261129_141042_report.json", "last_duplicates_count": 21},
+            {"id": "job_new", "name": "Never run", "last_status": "never_run",
+             "last_report_file": None, "last_duplicates_count": 0},
+        ]
+        monkeypatch.setattr(webapp.job_manager, "list_jobs", lambda: [dict(job) for job in jobs])
+        real_config = _use_report_dir(report_dir)
+        try:
+            # One report deleted from the Saved Reports page: only its job loses the result.
+            webapp.delete_report("manga_1_20261129_140837_report.json")
+            shown = {job["id"]: job for job in webapp.get_scan_jobs()["jobs"]}
+            assert shown["job_manga_1"]["last_report_file"] is None
+            assert shown["job_manga_1"]["last_duplicates_count"] is None
+            assert shown["job_manga_1"]["report_deleted"] is True
+            assert shown["job_manga_1"]["last_status"] == "completed"
+            assert shown["job_manga_a2"]["last_report_file"] == "manga_a2_20261129_141042_report.json"
+            assert shown["job_manga_a2"]["last_duplicates_count"] == 21
+            assert "report_deleted" not in shown["job_manga_a2"]
+            assert "report_deleted" not in shown["job_new"]
+            assert webapp.get_scan_job("job_manga_1")["job"]["report_deleted"] is True
+
+            # Delete All: every job loses its result.
+            delete_all_reports()
+            shown = {job["id"]: job for job in webapp.get_scan_jobs()["jobs"]}
+            assert shown["job_manga_a2"]["report_deleted"] is True
+            assert shown["job_manga_a2"]["last_report_file"] is None
+        finally:
+            webapp.load_config = real_config
+            STATE.update(saved)
+
+
+def test_scan_jobs_page_hides_count_and_open_report_for_deleted_reports():
+    content = (Path(__file__).resolve().parent.parent / "src" / "web" / "templates" / "index.html").read_text(encoding="utf-8")
+    listing = re.search(r"function renderScanJobs\(\) \{(.*?)\n    \}\n", content, re.S)
+    assert listing, "renderScanJobs not found"
+    body = listing.group(1)
+    assert "job.report_deleted" in body
+    assert "report deleted" in body
+    assert body.index("job.report_deleted") < body.index("dupes found")
+
+
 def test_delete_all_route_is_registered():
     routes = {(route.path, method) for route in webapp.app.routes for method in getattr(route, "methods", set())}
     assert ("/api/reports/delete-all", "POST") in routes
