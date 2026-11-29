@@ -61,6 +61,8 @@ STATE = {
     "run_history": [],       # List[Dict[str, Any]]
     "queue": [],             # Waiting scan entries
     "running_entry": None,   # Scan entry currently executing
+    "is_executing_actions": False,  # Confirmed file actions running in background
+    "last_action_result": None,
 }
 
 class ScanCancelled(Exception):
@@ -226,7 +228,8 @@ def _init_run_history_from_reports():
 job_manager.mark_stale_running_jobs()
 _init_run_history_from_reports()
 
-action_executor = ActionExecutor(default_archive_dir="./archive")
+action_executor = ActionExecutor()  # ARCHIVE_DIR, else ./archive
+_ACTIONS_LOCK = threading.Lock()
 
 
 class ActionItemPayload(BaseModel):
@@ -373,6 +376,7 @@ def get_state():
     """Returns the current state and duplicate statistics."""
     return {
         "is_scanning": STATE["is_scanning"],
+        "is_executing_actions": STATE.get("is_executing_actions", False),
         "last_scan_time": STATE["last_scan_time"],
         "total_scanned": STATE["total_scanned"],
         "status_message": STATE["status_message"],
@@ -428,7 +432,7 @@ def get_config_paths():
             "/media/devmon/L500/Vere NewFolder"
         ],
         "current_scan_paths": [str(p) for p in cfg.get("normalized_scan_paths", [])],
-        "archive_dir": os.getenv("ARCHIVE_DIR", "./archive"),
+        "archive_dir": str(action_executor.default_archive_dir),
         "reports_dir": os.getenv("OUTPUT_DIR", "./reports"),
     }
 
@@ -911,14 +915,44 @@ def get_partials():
 
 @app.post("/api/actions/execute")
 def execute_actions(payload: ExecuteActionsPayload):
-    """Executes or dry-runs user-confirmed actions on duplicate files."""
+    """Starts user-confirmed file actions in the background. Progress goes to the scan logs."""
     actions_dict = [a.model_dump() for a in payload.actions]
-    results = action_executor.execute_plan(
-        actions=actions_dict,
-        dry_run=payload.dry_run,
-        custom_archive_dir=payload.custom_archive_dir
-    )
-    return results
+    with _ACTIONS_LOCK:
+        if STATE.get("is_executing_actions"):
+            return JSONResponse(status_code=409, content={"error": "File actions are already running.", "code": "busy"})
+        STATE["is_executing_actions"] = True
+
+    def worker() -> None:
+        try:
+            STATE["last_action_result"] = action_executor.execute_plan(
+                actions=actions_dict,
+                dry_run=payload.dry_run,
+                custom_archive_dir=payload.custom_archive_dir,
+                log_fn=add_scan_log,
+            )
+        except Exception as e:
+            add_scan_log(f"File actions failed: {e}", "ERROR")
+            STATE["last_action_result"] = {"errors": [str(e)]}
+        finally:
+            STATE["is_executing_actions"] = False
+
+    threading.Thread(target=worker, name="file-actions", daemon=True).start()
+    changes = sum(1 for a in actions_dict if str(a.get("action", "")).lower() in ("move_archive", "delete"))
+    return {
+        "status": "started",
+        "dry_run": payload.dry_run,
+        "total": changes,
+        "archive_root": str(action_executor.resolve_archive_root(payload.custom_archive_dir)),
+    }
+
+
+@app.get("/api/actions/last")
+def last_action_result():
+    """Returns the result of the most recent file-action run."""
+    return {
+        "is_executing_actions": STATE.get("is_executing_actions", False),
+        "result": STATE.get("last_action_result"),
+    }
 
 
 @app.post("/api/parse-tree")

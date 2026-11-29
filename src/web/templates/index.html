@@ -857,7 +857,8 @@
       </div>
       <div style="margin-top:12px">
         <label class="field-label" for="archiveDirInput">Archive Destination Directory</label>
-        <input id="archiveDirInput" class="field" type="text" value="./archive">
+        <input id="archiveDirInput" class="field" type="text" value="/archive">
+        <div class="hint">Relative paths are placed inside the server archive folder.</div>
       </div>
       <div class="check-row">
         <div>
@@ -888,6 +889,7 @@
     let selectedActions = {};
     let latestState = null;
     let isScanning = false;
+    let isExecutingActions = false;
     let activeScanInfo = null;
     let stateFetchInFlight = false;
     let reconciledStaleJobs = false;
@@ -1068,7 +1070,9 @@
         const data = await res.json();
         latestState = data;
         const wasScanning = isScanning;
+        const wasExecutingActions = isExecutingActions;
         isScanning = data.is_scanning;
+        isExecutingActions = !!data.is_executing_actions;
         activeScanInfo = data.active_scan_info || null;
 
         document.getElementById('statusMessage').innerText = data.status_message || 'Ready';
@@ -1091,15 +1095,15 @@
         const consoleStatusText = document.getElementById('consoleStatusText');
         const progressBar = document.getElementById('consoleProgressBar');
 
-        if (isScanning) {
-          reconciledStaleJobs = false;
+        if (isScanning || isExecutingActions) {
+          if (isScanning) reconciledStaleJobs = false;
           indicator.className = 'status-dot dot-live scanning-pulse';
           if (navLogDot) navLogDot.className = 'nav-log-dot dot-live scanning-pulse';
           if (progressBar) progressBar.classList.remove('hidden');
 
           if (consoleBadge) {
             consoleBadge.className = 'console-badge badge-live scanning-pulse';
-            consoleStatusText.innerText = 'Scanning...';
+            consoleStatusText.innerText = isScanning ? 'Scanning...' : 'Executing file actions...';
           }
 
           setPollRate(750);
@@ -1115,7 +1119,11 @@
             consoleBadge.className = 'console-badge badge-idle';
             consoleStatusText.innerText = finished ? 'Completed' : (failed ? 'Error' : (cancelled ? 'Cancelled' : 'Idle'));
           }
+          if (wasExecutingActions) await fetchLogs();
+          setPollRate(3500);
+        }
 
+        if (!isScanning) {
           if (wasScanning) {
             const finishedMode = activeScanInfo && activeScanInfo.mode;
             const finishedStatus = activeScanInfo && activeScanInfo.status;
@@ -1123,7 +1131,6 @@
             await loadData();
             await loadReportsAndHistory();
             await loadScanJobs();
-            setPollRate(3500);
             const btnStart = document.getElementById('btnStartScan');
             if (btnStart) {
               btnStart.disabled = false;
@@ -1142,7 +1149,7 @@
         updateRunningBadge(data);
         if (activeTab === 'running') renderRunning(data);
 
-        if (activeTab === 'logs' || isScanning) {
+        if (activeTab === 'logs' || isScanning || isExecutingActions) {
           await fetchLogs();
         }
       } catch (e) {
@@ -1471,6 +1478,7 @@
                 </div>
                 <div class="inline-actions">
                   <button onclick="editScanJob('${job.id}')" title="Edit this job" class="btn btn-sm">Edit</button>
+                  <button onclick="cloneScanJob('${job.id}')" title="Copy this job into a new one" class="btn btn-sm">Clone</button>
                   <button onclick="deleteScanJob('${job.id}')" title="Delete this job" class="btn btn-sm btn-danger-ghost">Delete</button>
                 </div>
               </div>
@@ -1602,11 +1610,9 @@
       document.getElementById('createJobFormPanel').classList.add('hidden');
     }
 
-    function editScanJob(jobId) {
-      const job = savedJobsData.find(j => j.id === jobId);
-      if (!job) return;
-      document.getElementById('editJobId').value = job.id;
-      document.getElementById('jobNameInput').value = job.name || '';
+    function fillJobForm(job, editId, name) {
+      document.getElementById('editJobId').value = editId;
+      document.getElementById('jobNameInput').value = name;
       document.getElementById('jobTargetTypeSelect').value = job.target_type || 'manga';
       document.getElementById('jobPathsInput').value = (job.paths || []).join('\n');
       document.getElementById('jobReferencePathsInput').value = (job.reference_paths || []).join('\n');
@@ -1614,9 +1620,30 @@
       document.getElementById('jobDescInput').value = job.description || '';
       document.getElementById('jobExclusionsInput').value = (job.excluded_manga || []).join('\n');
       syncLibraryJobFields();
+    }
+
+    function editScanJob(jobId) {
+      const job = savedJobsData.find(j => j.id === jobId);
+      if (!job) return;
+      fillJobForm(job, job.id, job.name || '');
       document.getElementById('jobFormTitle').innerHTML = `<span>✏️ Edit Scan Job: ${escapeHtml(job.name)}</span>`;
       document.getElementById('btnSaveJobOnly').innerHTML = '<span>💾 Update Job</span>';
       toggleCreateJobForm(true);
+    }
+
+    // Opens the form with a copy of the job. Nothing is saved until the user clicks Save.
+    function cloneScanJob(jobId) {
+      const job = savedJobsData.find(j => j.id === jobId);
+      if (!job) return;
+      fillJobForm(job, '', `${job.name || 'Scan Job'} (Copy)`);
+      document.getElementById('jobFormTitle').innerHTML = `<span>📋 Clone Scan Job: ${escapeHtml(job.name)}</span>`;
+      document.getElementById('btnSaveJobOnly').innerHTML = '<span>💾 Save as New Job</span>';
+      toggleCreateJobForm(true);
+      const input = document.getElementById('jobNameInput');
+      input.focus();
+      input.select();
+      const panel = document.getElementById('createJobFormPanel');
+      if (panel) panel.scrollIntoView({ behavior: 'smooth', block: 'start' });
     }
 
     // Warns when typed directories do not exist on the server. Returns false if the user cancels.
@@ -2633,22 +2660,17 @@
           })
         });
         const result = await res.json();
-        let logHtml = `<div class="${dryRun ? 'text-gold' : 'text-keep'} font-bold">Execution Finished (${dryRun ? 'DRY RUN' : 'PHYSICAL RUN'}): Kept ${result.kept}, Moved ${result.moved}, Deleted ${result.deleted}</div>`;
-        if (result.errors && result.errors.length > 0) {
-          logHtml += `<div class="text-delete font-bold mt-1">Errors encountered:</div>`;
-          result.errors.forEach(err => {
-            logHtml += `<div class="text-rose-300">• ${err}</div>`;
-          });
+        if (!res.ok || result.status !== 'started') {
+          resBox.innerHTML = `<div class="text-delete font-bold">Could not start file actions: ${escapeHtml(result.error || res.statusText)}</div>`;
+          return;
         }
-        if (result.action_log && result.action_log.length > 0) {
-          logHtml += `<div class="muted mt-2 font-bold">Action Log:</div>`;
-          result.action_log.slice(0, 15).forEach(entry => {
-            logHtml += `<div class="text-slate-300">• [${entry.action}] ${entry.source} -> ${entry.destination || 'retained'}</div>`;
-          });
-        }
-        resBox.innerHTML = logHtml;
+        isExecutingActions = true;
+        closeConfirmModal();
+        switchTab('logs');
+        setPollRate(750);
+        fetchState();
       } catch (e) {
-        resBox.innerHTML = `<div class="text-delete font-bold">Execution request failed: ${e}</div>`;
+        resBox.innerHTML = `<div class="text-delete font-bold">Execution request failed: ${escapeHtml(String(e))}</div>`;
       }
     }
 
@@ -2713,7 +2735,19 @@
       searchRenderTimer = setTimeout(renderActiveView, 150);
     });
 
+    async function loadArchiveDefault() {
+      try {
+        const res = await fetch('/api/config-paths');
+        const data = await res.json();
+        const input = document.getElementById('archiveDirInput');
+        if (input && data.archive_dir) input.value = data.archive_dir;
+      } catch (e) {
+        console.error('Failed loading archive folder:', e);
+      }
+    }
+
     // Initial polling & setup
+    loadArchiveDefault();
     syncLibraryJobFields();
     syncScanReferenceMode();
     fetchState();
