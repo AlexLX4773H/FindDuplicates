@@ -1450,7 +1450,11 @@ def _run_background_scan(target: str, mode: str, paths: Optional[List[str]], man
                     )
                 add_scan_log(f"Running intra-series duplicate detector on {len(chapters)} manga chapters...", "INFO")
                 dupes = detect_manga_duplicates(chapters)
-                parts = detect_manga_partials(chapters, check_mode=mode)
+                parts = detect_manga_partials(
+                    chapters,
+                    check_mode=mode,
+                    progress_callback=lambda msg, lvl="HASH": add_scan_log(msg, lvl),
+                )
                 add_scan_log(f"Detected {len(dupes)} duplicate groups and {len(parts)} partial chapter issues.", "SUCCESS" if len(dupes) > 0 else "INFO")
                 if mode == "image":
                     dupes = retain_visual_matches(

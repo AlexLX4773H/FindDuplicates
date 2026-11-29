@@ -132,7 +132,8 @@ def retain_visual_matches(groups: List[DuplicateGroup], threshold: int = 12, pro
 def detect_manga_partials(
     chapters: List[ChapterItem],
     min_page_ratio: float = 0.60,
-    check_mode: str = "name"
+    check_mode: str = "name",
+    progress_callback=None,
 ) -> List[PartialIssue]:
     """
     Identifies partial or fragmented chapters within each manga:
@@ -142,11 +143,21 @@ def detect_manga_partials(
        fractional overlap issues. In check_mode == "image", they are verified visually.
     2. Chapters flagged with incomplete/sample keywords.
     3. Chapters with suspiciously low page counts compared to peer releases.
+
+    Each .5 visual check reports progress before it reads any pages, so a
+    cancel raised by the progress callback stops the scan between checks.
     """
     issues: List[PartialIssue] = []
     series_map: Dict[str, List[ChapterItem]] = defaultdict(list)
     for ch in chapters:
         series_map[ch.series_name.lower()].append(ch)
+
+    half_checks_total = 0
+    if check_mode == "image":
+        for items in series_map.values():
+            nums = {ch.chapter_num for ch in items if ch.chapter_num is not None}
+            half_checks_total += sum(1 for n in nums if round(n % 1.0, 4) == 0.5 and float(int(n)) in nums)
+    half_checks_done = 0
 
     for series_key, items in series_map.items():
         series_display = items[0].series_name or series_key
@@ -192,6 +203,14 @@ def detect_manga_partials(
                         continue
                     else:
                         # In visual mode, verify artwork similarity
+                        half_checks_done += 1
+                        if progress_callback:
+                            first_last_or_25th = half_checks_done in (1, half_checks_total) or half_checks_done % 25 == 0
+                            progress_callback(
+                                f"Visually checking .5 chapters {half_checks_done}/{half_checks_total}: "
+                                f"{series_display} {dec:g} against Chapter {parent_int}",
+                                "HASH" if first_last_or_25th else "PROGRESS",
+                            )
                         is_visual_duplicate = False
                         if full_chapters and fractional_chapters:
                             pa = full_chapters[0].file_path

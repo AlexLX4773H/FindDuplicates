@@ -79,6 +79,37 @@ def test_partials_half_chapters():
     print(f"  ✓ Under check_mode='name': {len(fractional_issues)} issue detected (only real split 10.1; .5 specials 1.5, 2.5, 12.5 correctly ignored)")
     print(f"  ✓ Under check_mode='image': executed successfully without NameError")
 
+def test_image_mode_half_chapter_checks_report_progress_and_can_stop():
+    """Each .5 visual check reports progress first, so a cancel raised there stops the scan."""
+    chapters = [
+        ChapterItem(raw_name=f"{n:g}", series_name="Test Series", chapter_num=float(n), chapter_raw=f"{n:g}",
+                    file_path=f"/missing/Test Series/{n:g}", is_archive=False)
+        for n in (1, 1.5, 2, 2.5, 12, 12.5, 7.5)  # 7.5 has no Chapter 7, so it is not checked
+    ]
+    seen = []
+    detect_manga_partials(chapters, check_mode="image", progress_callback=lambda msg, lvl="HASH": seen.append(msg))
+    assert len(seen) == 3, seen
+    assert "1/3" in seen[0] and "3/3" in seen[-1], seen
+
+    class Stop(Exception):
+        pass
+
+    def cancel(msg, lvl="HASH"):
+        raise Stop()
+
+    try:
+        detect_manga_partials(chapters, check_mode="image", progress_callback=cancel)
+    except Stop:
+        pass
+    else:
+        raise AssertionError("A cancel raised by the progress callback was swallowed")
+
+    # Name checks do no visual work, so there is nothing to report.
+    quiet = []
+    detect_manga_partials(chapters, check_mode="name", progress_callback=lambda msg, lvl="HASH": quiet.append(msg))
+    assert quiet == []
+
+
 def test_manga_exclusion_list():
     print("[TEST 3] Verifying Manga Exclusion List in Scan Jobs...")
     # Create a job with excluded manga
