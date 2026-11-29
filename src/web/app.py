@@ -81,6 +81,14 @@ def _skip_report_file(name: str) -> bool:
     return name in _HIDDEN_REPORTS
 
 
+def _visible_report_files(rep_dir: Path) -> List[Path]:
+    """Saved report JSON files shown on the Saved Reports page, newest first."""
+    if not rep_dir.exists():
+        return []
+    files = [f for f in rep_dir.glob("*.json") if not _skip_report_file(f.name)]
+    return sorted(files, key=lambda p: p.stat().st_mtime, reverse=True)
+
+
 def _cached_report_meta(path: Path) -> Dict[str, Any]:
     """Parse a report JSON once per path, size, and mtime."""
     import json
@@ -457,10 +465,7 @@ def list_reports():
     rep_dir = Path(cfg.get("output", {}).get("report_directory", "./reports")).resolve()
     reports = []
     if rep_dir.exists():
-        for f in sorted(rep_dir.glob("*.json"), key=lambda p: p.stat().st_mtime, reverse=True):
-            if _skip_report_file(f.name):
-                continue
-
+        for f in _visible_report_files(rep_dir):
             meta = _cached_report_meta(f)
             dupes_count = meta.get("duplicates_count", 0)
             partials_count = meta.get("partials_count", 0)
@@ -625,6 +630,42 @@ def delete_report(filename: str):
 def delete_report_post(payload: DeleteReportPayload):
     """Deletes a saved report via POST payload."""
     return _execute_report_deletion(payload.filename)
+
+
+@app.post("/api/reports/delete-all")
+def delete_all_reports():
+    """
+    Deletes every report listed on the Saved Reports page, with its HTML and CSV exports.
+    Scan jobs (scan_jobs.json) and any other files in the reports folder are kept.
+    """
+    cfg = load_config()
+    rep_dir = Path(cfg.get("output", {}).get("report_directory", "./reports")).resolve()
+    names = [f.name for f in _visible_report_files(rep_dir)]
+
+    deleted_files: List[str] = []
+    failed: List[str] = []
+    for name in names:
+        result = _execute_report_deletion(name)
+        if isinstance(result, JSONResponse):
+            failed.append(name)
+        else:
+            deleted_files.extend(result.get("deleted_files", []))
+
+    deleted_reports = len(names) - len(failed)
+    add_scan_log(
+        f"Deleted all saved reports: {deleted_reports} reports ({len(deleted_files)} files)."
+        + (f" Could not delete: {', '.join(failed)}." if failed else ""),
+        "WARN" if failed else "INFO",
+    )
+    if failed:
+        return JSONResponse(status_code=500, content={
+            "status": "partial",
+            "deleted_reports": deleted_reports,
+            "deleted_files": deleted_files,
+            "failed": failed,
+            "error": f"Could not delete {len(failed)} report(s): {', '.join(failed)}",
+        })
+    return {"status": "deleted", "deleted_reports": deleted_reports, "deleted_files": deleted_files}
 
 
 class DiscardReportPayload(BaseModel):
