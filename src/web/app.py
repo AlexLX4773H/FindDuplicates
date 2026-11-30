@@ -27,6 +27,7 @@ from src.detector import (
     detect_exact_hash_duplicates,
     detect_reference_duplicates,
     detect_video_duplicates,
+    partial_issue_has_pair,
     retain_visual_matches,
 )
 from src.scanner import scan_manga_directory, scan_doujinshi_directory
@@ -89,6 +90,16 @@ def _visible_report_files(rep_dir: Path) -> List[Path]:
     return sorted(files, key=lambda p: p.stat().st_mtime, reverse=True)
 
 
+def _paired_partials(parts: Any) -> List[Dict[str, Any]]:
+    """Saved partials cards that show the full release next to the partial one. Older reports have one-file cards."""
+    if not isinstance(parts, list):
+        return []
+    return [
+        p for p in parts
+        if isinstance(p, dict) and partial_issue_has_pair(p.get("issue_type", ""), p.get("affected_items", []))
+    ]
+
+
 def _cached_report_meta(path: Path) -> Dict[str, Any]:
     """Parse a report JSON once per path, size, and mtime."""
     import json
@@ -118,7 +129,7 @@ def _cached_report_meta(path: Path) -> Dict[str, Any]:
         file_meta = jdata.get("metadata") or {}
         summary = jdata.get("summary") or {}
         meta["duplicates_count"] = len(dupes) if isinstance(dupes, list) else 0
-        meta["partials_count"] = len(parts) if isinstance(parts, list) else 0
+        meta["partials_count"] = len(_paired_partials(parts)) if isinstance(parts, list) else 0
         meta["total_scanned"] = summary.get("total_scanned", meta["duplicates_count"])
         meta["job_name"] = file_meta.get("job_name")
         meta["job_id"] = file_meta.get("job_id")
@@ -944,8 +955,15 @@ def load_report(payload: LoadReportPayload):
             doujin_dupes.append(grp)
 
     parts_raw = data.get("partials", [])
+    paired_raw = _paired_partials(parts_raw)
+    if len(paired_raw) < len(parts_raw):
+        add_scan_log(
+            f"Report '{payload.filename}': {len(parts_raw) - len(paired_raw)} partials cards without a full "
+            "release next to the partial one were hidden.",
+            "WARN",
+        )
     partials = []
-    for p in parts_raw:
+    for p in paired_raw:
         partials.append(
             PartialIssue(
                 issue_id=p.get("issue_id", ""),

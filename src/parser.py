@@ -154,10 +154,19 @@ def extract_volume_number(name: str) -> Optional[float]:
     return None
 
 
-def is_marked_partial(name: str) -> bool:
-    """Checks if the chapter contains keywords indicating incomplete release."""
+def _has_word(text: str, word: str) -> bool:
+    """Whole word only: 'sample' matches '_sample_' and '[Sample]', 'tbr' does not match 'outbreak'."""
+    return re.search(r'(?<![a-z0-9])' + re.escape(word) + r'(?![a-z0-9])', text) is not None
+
+
+def is_marked_partial(name: str, series_name: str = "") -> bool:
+    """
+    Checks if the chapter name contains a keyword for an incomplete release.
+    A keyword that is part of the series title ('Shomin Sample') is not a flag.
+    """
     lowered = name.lower()
-    return any(kw in lowered for kw in PARTIAL_KEYWORDS)
+    title = clean_series_name(series_name).lower() if series_name else ""
+    return any(_has_word(lowered, kw) and not _has_word(title, kw) for kw in PARTIAL_KEYWORDS)
 
 
 def is_marked_special(name: str) -> bool:
@@ -203,7 +212,7 @@ def parse_manga_chapter_name(raw_name: str, series_name: str = "", file_path: st
     ch_num = extract_chapter_number(cleaned_name, series_name)
     vol_num = extract_volume_number(cleaned_name)
     group = extract_group(parse_name)
-    is_part = is_marked_partial(parse_name)
+    is_part = is_marked_partial(parse_name, series_name)
     is_spec = is_marked_special(parse_name)
     is_fix = is_marked_fixed(parse_name)
     is_high_q = is_marked_hq(parse_name)

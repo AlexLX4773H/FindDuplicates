@@ -142,6 +142,131 @@ def test_low_page_count_card_lists_the_companion_release():
     assert [it["partial_role"] for it in single[0].affected_items] == ["full", "short"]
 
 
+SHOMIN = "Shomin Sample_ I Was Abducted by an Elite All-Girls School as a Sample Commoner"
+
+
+def _flag_release(name, chapter, pages, series="Paired Series", partial=False):
+    return ChapterItem(raw_name=name, series_name=series, chapter_num=chapter, chapter_raw=f"{chapter:g}",
+                       page_count=pages, file_path=f"/lib/{series}/{name}", is_partial=partial, is_archive=True)
+
+
+def test_keyword_flagged_card_shows_the_full_release_next_to_the_flagged_one():
+    chapters = [
+        _flag_release("Ch.7 [Preview]_a1b2c3.cbz", 7.0, 20, partial=True),
+        _flag_release("Ch.7_d4e5f6.cbz", 7.0, 22),
+    ]
+    cards = [i for i in detect_manga_partials(chapters) if i.issue_type == "keyword_flagged"]
+    assert len(cards) == 1, [c.description for c in cards]
+    items = cards[0].affected_items
+    assert [it["raw_name"] for it in items] == ["Ch.7_d4e5f6.cbz", "Ch.7 [Preview]_a1b2c3.cbz"]
+    assert [it["partial_role"] for it in items] == ["full", "flagged"]
+    assert "Ch.7_d4e5f6.cbz" in cards[0].description
+
+
+def test_keyword_flagged_release_without_a_full_release_is_left_out():
+    """Screenshot case: an omake with 'Sample' in its name and no other release of 59.5."""
+    chapters = [
+        _flag_release("TOOR Scans_Vol.11 Ch.59.5 - Omake_ Shomin Sample 4-Koma_189c85.cbz", 59.5, 10,
+                      series=SHOMIN, partial=True),
+        _flag_release("Hatigarm Scans_Vol.11 Ch.59 - Aufheben_6222ea.cbz", 59.0, 35, series=SHOMIN),
+    ]
+    logged = []
+    issues = detect_manga_partials(chapters, progress_callback=lambda msg, lvl="INFO": logged.append((msg, lvl)))
+    assert [i for i in issues if i.issue_type == "keyword_flagged"] == []
+    assert any("Ch.59.5" in msg and lvl == "WARN" for msg, lvl in logged), logged
+
+
+def test_series_title_words_are_not_partial_flags():
+    from src.parser import parse_manga_chapter_name
+
+    omake = parse_manga_chapter_name("TOOR Scans_Vol.11 Ch.59.5 - Omake_ Shomin Sample 4-Koma_189c85.cbz",
+                                     series_name=SHOMIN)
+    assert omake.is_partial is False
+    assert parse_manga_chapter_name("Chapter 46 - preview cut_d4e5f6.cbz", series_name="Stepmother Friends").is_partial
+    assert parse_manga_chapter_name("Ch.3_sample_abcdef.cbz", series_name="Other").is_partial
+    assert parse_manga_chapter_name("Outbreak Ch.3.cbz", series_name="Zombie Days").is_partial is False
+
+
+def test_flagged_short_release_is_shown_once():
+    chapters = [
+        _flag_release("Chapter 46_a1b2c3.cbz", 46.0, 10),
+        _flag_release("Chapter 46 - preview cut_d4e5f6.cbz", 46.0, 4, partial=True),
+    ]
+    issues = detect_manga_partials(chapters)
+    assert [i.issue_type for i in issues] == ["low_page_count"]
+
+
+def test_every_partial_card_has_a_pair():
+    from src.detector import partial_issue_has_pair
+
+    chapters = [
+        _flag_release("Ch.1_aaaaaa.cbz", 1.0, 30),
+        _flag_release("Ch.1.1_bbbbbb.cbz", 1.1, 15),
+        _flag_release("Ch.2_cccccc.cbz", 2.0, 30),
+        _flag_release("Ch.2 incomplete_dddddd.cbz", 2.0, 29, partial=True),
+        _flag_release("Ch.3 sample_eeeeee.cbz", 3.0, 30, partial=True),
+        _flag_release("Ch.4_ffffff.cbz", 4.0, 30),
+        _flag_release("Ch.4 short_gggggg.cbz", 4.0, 5),
+        _flag_release("Ch.5 preview_hhhhhh.cbz", 5.0, 3, partial=True),
+        _flag_release("Ch.5 preview v2_iiiiii.cbz", 5.0, 30, partial=True),
+    ]
+    issues = detect_manga_partials(chapters)
+    assert {i.issue_type for i in issues} == {"fractional_overlap", "keyword_flagged", "low_page_count"}
+    for issue in issues:
+        assert partial_issue_has_pair(issue.issue_type, issue.affected_items), issue.description
+        paths = [it["file_path"] for it in issue.affected_items]
+        assert len(paths) == len(set(paths)), issue.description
+
+    assert not partial_issue_has_pair("keyword_flagged", [chapters[4].to_dict()])
+    assert not partial_issue_has_pair("fractional_overlap", [chapters[0].to_dict(), chapters[2].to_dict()])
+    assert partial_issue_has_pair("missing_chapters", [])
+
+
+def test_loading_a_report_drops_cards_without_a_pair():
+    import json
+    import tempfile
+    import src.web.app as webapp
+    from src.web.app import STATE, LoadReportPayload, _cached_report_meta, load_report
+
+    lonely = _flag_release("Ch.3 sample_eeeeee.cbz", 3.0, 30, partial=True).to_dict()
+    whole = _flag_release("Ch.1_aaaaaa.cbz", 1.0, 30).to_dict()
+    split = _flag_release("Ch.1.1_bbbbbb.cbz", 1.1, 15).to_dict()
+    report = {
+        "summary": {"total_scanned": 3},
+        "duplicates": [],
+        "partials": [
+            {"issue_id": "p1", "series_name": "Paired Series", "issue_type": "keyword_flagged",
+             "description": "flagged", "affected_items": [lonely]},
+            {"issue_id": "p2", "series_name": "Paired Series", "issue_type": "fractional_overlap",
+             "description": "split", "affected_items": [whole, split]},
+            {"issue_id": "p3", "series_name": "Paired Series", "issue_type": "missing_chapters",
+             "description": "Missing chapters: 2", "affected_items": []},
+        ],
+    }
+    saved = {key: STATE.get(key) for key in ("manga_duplicates", "doujinshi_duplicates", "video_duplicates",
+                                             "manga_partials", "total_scanned", "loaded_report_name",
+                                             "status_message")}
+    real = webapp.load_config
+    with tempfile.TemporaryDirectory() as tmp:
+        path = Path(tmp) / "old_report.json"
+        path.write_text(json.dumps(report), encoding="utf-8")
+
+        def fake():
+            cfg = dict(real())
+            cfg["output"] = dict(cfg.get("output") or {}, report_directory=tmp)
+            return cfg
+
+        webapp.load_config = fake
+        try:
+            result = load_report(LoadReportPayload(filename="old_report.json"))
+            assert [p.issue_id for p in STATE["manga_partials"]] == ["p2", "p3"]
+            assert result["partials_count"] == 2
+            assert _cached_report_meta(path)["partials_count"] == 2
+        finally:
+            webapp.load_config = real
+            STATE.update(saved)
+
+
 def test_manga_exclusion_list():
     print("[TEST 3] Verifying Manga Exclusion List in Scan Jobs...")
     # Create a job with excluded manga

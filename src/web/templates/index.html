@@ -2480,6 +2480,7 @@
               ? (isWholeChapter(it) ? '<span class="chip chip-keep">Whole</span>' : '<span class="chip chip-archive">Split</span>')
               : it.partial_role === 'full' ? '<span class="chip chip-keep">Full</span>'
               : it.partial_role === 'short' ? '<span class="chip chip-archive">Short</span>'
+              : it.partial_role === 'flagged' ? '<span class="chip chip-archive">Flagged</span>'
               : '';
             const group = it.scanlator_group || it.scanlator || '';
             return `

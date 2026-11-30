@@ -129,6 +129,33 @@ def retain_visual_matches(groups: List[DuplicateGroup], threshold: int = 12, pro
     return kept
 
 
+def _is_whole_number(value: Any) -> bool:
+    try:
+        return float(value).is_integer()
+    except (TypeError, ValueError):
+        return False
+
+
+def partial_issue_has_pair(issue_type: str, affected_items: List[Dict[str, Any]]) -> bool:
+    """
+    A partials card is only useful when the full release is shown next to the partial one.
+    Missing-chapter cards have no files. Split cards need a whole chapter and a split part.
+    Every other card needs at least two different files.
+    """
+    if issue_type == "missing_chapters":
+        return True
+    items = [it for it in (affected_items or []) if isinstance(it, dict)]
+    paths = {it.get("file_path") or it.get("raw_name") or it.get("work_name") for it in items}
+    paths.discard(None)
+    paths.discard("")
+    if len(paths) < 2:
+        return False
+    if issue_type == "fractional_overlap":
+        numbers = [it.get("chapter_num") for it in items if it.get("chapter_num") is not None]
+        return any(_is_whole_number(n) for n in numbers) and any(not _is_whole_number(n) for n in numbers)
+    return True
+
+
 def _verification_note(entries: List[Tuple[str, str]]) -> str:
     """' [Visual Verification: ...]' for the releases a partial card kept."""
     if not entries:
@@ -149,8 +176,12 @@ def detect_manga_partials(
     """
     Identifies partial or fragmented chapters within each manga:
     1. Fractional sub-chapters (e.g. 10.1, 10.2) coexisting with full chapter (10.0).
-    2. Chapters flagged with incomplete/sample keywords.
-    3. Chapters with suspiciously low page counts compared to peer releases.
+    2. Chapters with suspiciously low page counts compared to peer releases.
+    3. Chapters flagged with incomplete/sample keywords, shown next to an
+       unflagged release of the same chapter.
+
+    Every card lists the full release next to the partial one. A partial
+    release with nothing to compare it with is logged and left out.
 
     check_mode == "name": chapter numbers and page counts only. Chapters ending
     in .5 (1.5, 12.5) are usually volume specials/omake and are skipped.
@@ -188,6 +219,16 @@ def detect_manga_partials(
             return []
         return [c for c in ch_list if c.page_count > 0 and (c.page_count / max_pages) < min_page_ratio]
 
+    def flagged_pairs(ch_list: List[ChapterItem]) -> Tuple[List[ChapterItem], List[ChapterItem]]:
+        """
+        (full releases, flagged releases) of one chapter, full releases longest first.
+        A flagged release that is also short belongs to the low page count card.
+        """
+        short_ids = {id(c) for c in short_releases(ch_list)}
+        full = sorted((c for c in ch_list if not c.is_partial), key=lambda c: -c.page_count)
+        flagged = [c for c in ch_list if c.is_partial and id(c) not in short_ids]
+        return full, flagged
+
     numbered = {key: chapters_by_number(items) for key, items in series_map.items()}
 
     stats = {"done": 0, "total": 0, "kept": 0, "different": 0, "unreadable": 0}
@@ -198,6 +239,10 @@ def detect_manga_partials(
                 len(releases) for n, releases in num_to_ch.items() if not n.is_integer() and int(n) in parents
             )
             stats["total"] += sum(len(short_releases(releases)) for releases in num_to_ch.values())
+            for releases in num_to_ch.values():
+                full, flagged = flagged_pairs(releases)
+                if full:
+                    stats["total"] += len(flagged)
 
     def find_container(
         part: ChapterItem, candidates: List[ChapterItem], series_display: str, label: str, against: str, kind: str
@@ -242,20 +287,7 @@ def detect_manga_partials(
         series_display = items[0].series_name or series_key
         num_to_ch = numbered[series_key]
 
-        # 1. Keyword flagged
-        for ch in items:
-            if ch.is_partial:
-                issues.append(
-                    PartialIssue(
-                        issue_id=f"part_{uuid.uuid4().hex[:8]}",
-                        series_name=series_display,
-                        issue_type="keyword_flagged",
-                        description=f"Chapter '{ch.raw_name}' is flagged as incomplete/sample.",
-                        affected_items=[ch.to_dict()]
-                    )
-                )
-
-        # 2. Fractional sub-chapters coexisting with full chapter
+        # 1. Fractional sub-chapters coexisting with full chapter
         integers_present = set(int(n) for n in num_to_ch.keys() if n.is_integer())
         decimals_present = set(n for n in num_to_ch.keys() if not n.is_integer())
 
@@ -309,7 +341,7 @@ def detect_manga_partials(
                 )
             )
 
-        # 3. Low page count ratio compared to duplicate releases.
+        # 2. Low page count ratio compared to duplicate releases.
         # One card per chapter: the longest release first, so the short ones can be compared with it.
         for ch_num, ch_list in num_to_ch.items():
             short = short_releases(ch_list)
@@ -365,6 +397,81 @@ def detect_manga_partials(
                     affected_items=affected,
                 )
             )
+
+        # 3. Keyword flagged ("preview", "incomplete"): shown next to an unflagged release of the same chapter.
+        for ch in items:
+            if ch.is_partial and ch.chapter_num is None:
+                log(
+                    f"'{ch.raw_name}' ({series_display}) is flagged as incomplete/sample but has no chapter "
+                    "number to pair it with a full release; left out of the partials report.",
+                    "WARN",
+                )
+        for ch_num in sorted(num_to_ch):
+            full, flagged = flagged_pairs(num_to_ch[ch_num])
+            if not flagged:
+                continue
+            if not full:
+                for c in flagged:
+                    log(
+                        f"'{c.raw_name}' ({series_display}) is flagged as incomplete/sample but no other release "
+                        f"of Chapter {ch_num:g} exists; left out of the partials report.",
+                        "WARN",
+                    )
+                continue
+            verification = ""
+            if visual:
+                kept_flagged: List[ChapterItem] = []
+                entries = []
+                for c in flagged:
+                    found = find_container(
+                        c, full, series_display, f"{ch_num:g} ('{c.raw_name}')",
+                        "the full release of the same chapter", "partial copy",
+                    )
+                    if found:
+                        kept_flagged.append(c)
+                        entries.append((f"'{c.raw_name}'", found[1]))
+                if not kept_flagged:
+                    continue
+                flagged = kept_flagged
+                verification = _verification_note(entries)
+
+            companion = full[0]
+            pages = f" ({companion.page_count} pages)" if companion.page_count else ""
+            if len(flagged) == 1:
+                description = (
+                    f"Chapter '{flagged[0].raw_name}' is flagged as incomplete/sample. "
+                    f"Full release: '{companion.raw_name}'{pages}."
+                )
+            else:
+                listed = ", ".join(f"'{c.raw_name}'" for c in flagged)
+                description = (
+                    f"Chapters {listed} are flagged as incomplete/sample. "
+                    f"Full release: '{companion.raw_name}'{pages}."
+                )
+            affected = [dict(c.to_dict(), partial_role="full") for c in full]
+            affected += [dict(c.to_dict(), partial_role="flagged") for c in flagged]
+            issues.append(
+                PartialIssue(
+                    issue_id=f"part_{uuid.uuid4().hex[:8]}",
+                    series_name=series_display,
+                    issue_type="keyword_flagged",
+                    description=description + verification,
+                    affected_items=affected,
+                )
+            )
+
+    # Last check for every card: the full release must be shown next to the partial one.
+    paired: List[PartialIssue] = []
+    for issue in issues:
+        if partial_issue_has_pair(issue.issue_type, issue.affected_items):
+            paired.append(issue)
+        else:
+            log(
+                f"{issue.series_name}: card without a full release next to the partial one was left out "
+                f"({issue.description})",
+                "WARN",
+            )
+    issues = paired
 
     if visual and stats["total"]:
         log(
