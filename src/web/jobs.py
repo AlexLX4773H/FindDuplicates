@@ -10,6 +10,7 @@ import json
 import uuid
 import re
 import threading
+import time
 from pathlib import Path
 from typing import List, Dict, Any, Optional
 from datetime import datetime
@@ -105,6 +106,10 @@ def validate_reference_directories(
     return cleaned_refs
 
 
+class JobStoreError(RuntimeError):
+    """The scan jobs file exists but cannot be read."""
+
+
 class ScanJobManager:
     """Manages persistent scan jobs stored in JSON on disk."""
 
@@ -161,8 +166,8 @@ class ScanJobManager:
             }
         ]
 
-    def list_jobs(self) -> List[Dict[str, Any]]:
-        """Reads and returns all saved scan jobs."""
+    def _list_jobs_unlocked(self) -> List[Dict[str, Any]]:
+        """Reads all saved scan jobs. Seeds the defaults only when no store exists yet."""
         path = self._get_storage_path()
         if not path.exists():
             defaults = self._get_default_jobs()
@@ -172,19 +177,48 @@ class ScanJobManager:
         try:
             with open(path, "r", encoding="utf-8") as f:
                 data = json.load(f)
-                if isinstance(data, list):
-                    return data
-                return []
         except Exception as e:
+            # Never fall back to defaults here: a caller that saves afterwards
+            # would overwrite the user's jobs with them.
             print(f"[Warning] Failed to read scan jobs from {path}: {e}")
-            return self._get_default_jobs()
+            raise JobStoreError(f"Could not read scan jobs from {path}: {e}") from e
+        if not isinstance(data, list):
+            raise JobStoreError(f"Scan jobs file {path} does not contain a list.")
+        return data
+
+    def list_jobs(self) -> List[Dict[str, Any]]:
+        """Reads and returns all saved scan jobs."""
+        with self._lock:
+            return self._list_jobs_unlocked()
 
     def _save_all(self, jobs: List[Dict[str, Any]]) -> None:
-        """Writes jobs list to JSON storage."""
+        """
+        Writes the jobs list atomically: a temp file in the same folder is
+        replaced over the store, so a reader never sees a half-written file.
+        """
         path = self._get_storage_path()
         path.parent.mkdir(parents=True, exist_ok=True)
-        with open(path, "w", encoding="utf-8") as f:
-            json.dump(jobs, f, indent=2, ensure_ascii=False)
+        tmp = path.with_name(f"{path.name}.{uuid.uuid4().hex[:8]}.tmp")
+        try:
+            with open(tmp, "w", encoding="utf-8") as f:
+                json.dump(jobs, f, indent=2, ensure_ascii=False)
+                f.flush()
+                os.fsync(f.fileno())
+            # On Windows the replace fails while another handle has the file open.
+            for attempt in range(10):
+                try:
+                    os.replace(tmp, path)
+                    break
+                except PermissionError:
+                    if attempt == 9:
+                        raise
+                    time.sleep(0.05)
+        finally:
+            if tmp.exists():
+                try:
+                    tmp.unlink()
+                except OSError:
+                    pass
 
     def get_job(self, job_id: str) -> Optional[Dict[str, Any]]:
         """Retrieves a single job by ID."""
@@ -196,7 +230,7 @@ class ScanJobManager:
 
     def _create_job_unlocked(self, payload: ScanJobCreatePayload) -> Dict[str, Any]:
         """Creates and persists a new user-defined scan job."""
-        jobs = self.list_jobs()
+        jobs = self._list_jobs_unlocked()
         clean_paths = [p.strip() for p in payload.paths if p.strip()]
         if not clean_paths:
             raise ValueError("At least one valid scan directory path is required.")
@@ -231,7 +265,7 @@ class ScanJobManager:
 
     def _update_job_unlocked(self, job_id: str, payload: ScanJobUpdatePayload) -> Optional[Dict[str, Any]]:
         """Updates an existing scan job's configuration."""
-        jobs = self.list_jobs()
+        jobs = self._list_jobs_unlocked()
         target_job = None
         for j in jobs:
             if j.get("id") == job_id:
@@ -274,7 +308,7 @@ class ScanJobManager:
 
     def _delete_job_unlocked(self, job_id: str) -> bool:
         """Deletes a job by ID."""
-        jobs = self.list_jobs()
+        jobs = self._list_jobs_unlocked()
         initial_len = len(jobs)
         filtered = [j for j in jobs if j.get("id") != job_id]
         if len(filtered) < initial_len:
@@ -291,7 +325,7 @@ class ScanJobManager:
         duration_seconds: Optional[float] = None,
     ) -> None:
         """Updates the run status, last report, and last run duration for a job."""
-        jobs = self.list_jobs()
+        jobs = self._list_jobs_unlocked()
         for j in jobs:
             if j.get("id") == job_id:
                 j["last_status"] = status
@@ -306,7 +340,7 @@ class ScanJobManager:
 
     def _mark_stale_running_jobs_unlocked(self) -> int:
         """A process restart cannot still be scanning. Clear leftover running flags."""
-        jobs = self.list_jobs()
+        jobs = self._list_jobs_unlocked()
         changed = 0
         for job in jobs:
             if job.get("last_status") == "running":
@@ -349,7 +383,7 @@ class ScanJobManager:
         order after the named ones; unknown ids are ignored.
         """
         with self._lock:
-            jobs = self.list_jobs()
+            jobs = self._list_jobs_unlocked()
             by_id = {j.get("id"): j for j in jobs}
             ordered: List[Dict[str, Any]] = []
             seen = set()

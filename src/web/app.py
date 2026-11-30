@@ -36,7 +36,7 @@ from src.parser import parse_tree_dump_lines
 from src.actions import ActionExecutor
 from src.reporter import export_json, export_csv, export_html
 from src.models import DuplicateGroup, PartialIssue
-from src.web.jobs import job_manager, ScanJobCreatePayload, ScanJobUpdatePayload, normalize_job_mode, validate_reference_directories
+from src.web.jobs import job_manager, JobStoreError, ScanJobCreatePayload, ScanJobUpdatePayload, normalize_job_mode, validate_reference_directories
 
 app = FastAPI(title="FindDuplicates Dashboard", version="2.1.0")
 
@@ -766,7 +766,11 @@ def _job_with_report_state(job: Dict[str, Any], rep_dir: Path) -> Dict[str, Any]
 def get_scan_jobs():
     """Returns all user-configured scan jobs."""
     rep_dir = Path(load_config().get("output", {}).get("report_directory", "./reports")).resolve()
-    return {"jobs": [_job_with_report_state(job, rep_dir) for job in job_manager.list_jobs()]}
+    try:
+        jobs = job_manager.list_jobs()
+    except JobStoreError as e:
+        return JSONResponse(status_code=503, content={"error": str(e)})
+    return {"jobs": [_job_with_report_state(job, rep_dir) for job in jobs]}
 
 
 @app.post("/api/jobs")

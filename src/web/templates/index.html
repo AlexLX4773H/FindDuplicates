@@ -1507,8 +1507,13 @@
     async function loadScanJobs() {
       try {
         const res = await fetch('/api/jobs');
-        const data = await res.json();
-        savedJobsData = data.jobs || [];
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok || !Array.isArray(data.jobs)) {
+          // Keep the list already on screen; a failed read must not blank it.
+          console.error('Failed to load scan jobs:', data.error || ('HTTP ' + res.status));
+          return;
+        }
+        savedJobsData = data.jobs;
         renderScanJobs();
       } catch (err) {
         console.error('Failed to load scan jobs:', err);
