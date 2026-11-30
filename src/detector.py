@@ -129,6 +129,17 @@ def retain_visual_matches(groups: List[DuplicateGroup], threshold: int = 12, pro
     return kept
 
 
+def _verification_note(entries: List[Tuple[str, str]]) -> str:
+    """' [Visual Verification: ...]' for the releases a partial card kept."""
+    if not entries:
+        return ""
+    prefix = "Visual match verified: "
+    if len(entries) == 1:
+        return f" [Visual Verification: {entries[0][1].removeprefix(prefix)}]"
+    listed = "; ".join(f"{label}: {expl.removeprefix(prefix)}" for label, expl in entries)
+    return f" [Visual Verification: {listed}]"
+
+
 def detect_manga_partials(
     chapters: List[ChapterItem],
     min_page_ratio: float = 0.60,
@@ -138,29 +149,98 @@ def detect_manga_partials(
     """
     Identifies partial or fragmented chapters within each manga:
     1. Fractional sub-chapters (e.g. 10.1, 10.2) coexisting with full chapter (10.0).
-       Note: Chapters ending in .5 (e.g. 1.5, 2.5, 12.5) are typically volume specials/omake,
-       not real partial split chapters. When check_mode == "name", they are excluded from
-       fractional overlap issues. In check_mode == "image", they are verified visually.
     2. Chapters flagged with incomplete/sample keywords.
     3. Chapters with suspiciously low page counts compared to peer releases.
 
-    Each .5 visual check reports progress before it reads any pages, so a
+    check_mode == "name": chapter numbers and page counts only. Chapters ending
+    in .5 (1.5, 12.5) are usually volume specials/omake and are skipped.
+    check_mode == "image" (Name and Hash): every sub-chapter, .5 included, and
+    every short release must have at least 60% of its own pages inside a fuller
+    release of the same chapter. Releases with different artwork (omake, extras)
+    or unreadable pages are left out of the report and logged.
+
+    Each visual check reports progress before it reads any pages, so a
     cancel raised by the progress callback stops the scan between checks.
     """
+    visual = check_mode == "image"
+
+    def log(message: str, level: str) -> None:
+        if progress_callback:
+            progress_callback(message, level)
+
     issues: List[PartialIssue] = []
     series_map: Dict[str, List[ChapterItem]] = defaultdict(list)
     for ch in chapters:
         series_map[ch.series_name.lower()].append(ch)
 
-    half_checks_total = 0
-    if check_mode == "image":
-        for items in series_map.values():
-            nums = {ch.chapter_num for ch in items if ch.chapter_num is not None}
-            half_checks_total += sum(1 for n in nums if round(n % 1.0, 4) == 0.5 and float(int(n)) in nums)
-    half_checks_done = 0
+    def chapters_by_number(items: List[ChapterItem]) -> Dict[float, List[ChapterItem]]:
+        num_to_ch: Dict[float, List[ChapterItem]] = defaultdict(list)
+        for ch in items:
+            if ch.chapter_num is not None:
+                num_to_ch[ch.chapter_num].append(ch)
+        return num_to_ch
+
+    def short_releases(ch_list: List[ChapterItem]) -> List[ChapterItem]:
+        if len(ch_list) < 2:
+            return []
+        max_pages = max(c.page_count for c in ch_list)
+        if max_pages < 10:
+            return []
+        return [c for c in ch_list if c.page_count > 0 and (c.page_count / max_pages) < min_page_ratio]
+
+    numbered = {key: chapters_by_number(items) for key, items in series_map.items()}
+
+    stats = {"done": 0, "total": 0, "kept": 0, "different": 0, "unreadable": 0}
+    if visual:
+        for num_to_ch in numbered.values():
+            parents = {int(n) for n in num_to_ch if n.is_integer()}
+            stats["total"] += sum(
+                len(releases) for n, releases in num_to_ch.items() if not n.is_integer() and int(n) in parents
+            )
+            stats["total"] += sum(len(short_releases(releases)) for releases in num_to_ch.values())
+
+    def find_container(
+        part: ChapterItem, candidates: List[ChapterItem], series_display: str, label: str, against: str, kind: str
+    ) -> Optional[Tuple[ChapterItem, str]]:
+        """First candidate whose pages contain the part's pages. Logs why a part is dropped."""
+        from src.image_hasher import _NO_DEPS, _UNREADABLE, verify_pages_contained
+
+        stats["done"] += 1
+        done, total = stats["done"], stats["total"]
+        level = "HASH" if done in (1, total) or done % 25 == 0 else "PROGRESS"
+        log(f"Visually checking partials {done}/{total}: {series_display} {label} against {against}", level)
+
+        mismatch = ""
+        for whole in candidates:
+            try:
+                contained, _dist, expl = verify_pages_contained(part.file_path, whole.file_path)
+            except Exception:
+                continue
+            if contained:
+                stats["kept"] += 1
+                return whole, expl
+            if expl not in (_UNREADABLE, _NO_DEPS) and not mismatch:
+                mismatch = expl
+
+        if mismatch:
+            stats["different"] += 1
+            log(
+                f"'{part.raw_name}' ({series_display} {label}) has different artwork from {against} "
+                f"({mismatch}). Not a {kind}; left out of the partials report.",
+                "WARN",
+            )
+        else:
+            stats["unreadable"] += 1
+            log(
+                f"Could not read page images for '{part.raw_name}' ({series_display} {label}). "
+                "Left out of the partials report.",
+                "WARN",
+            )
+        return None
 
     for series_key, items in series_map.items():
         series_display = items[0].series_name or series_key
+        num_to_ch = numbered[series_key]
 
         # 1. Keyword flagged
         for ch in items:
@@ -176,63 +256,46 @@ def detect_manga_partials(
                 )
 
         # 2. Fractional sub-chapters coexisting with full chapter
-        num_to_ch: Dict[float, List[ChapterItem]] = defaultdict(list)
-        for ch in items:
-            if ch.chapter_num is not None:
-                num_to_ch[ch.chapter_num].append(ch)
-
         integers_present = set(int(n) for n in num_to_ch.keys() if n.is_integer())
         decimals_present = set(n for n in num_to_ch.keys() if not n.is_integer())
 
         # One issue per parent chapter: Chapter 1 with 1.1 and 1.2 is a single card.
         splits_by_parent: Dict[int, List[float]] = defaultdict(list)
-        verified_halves: set = set()
         for dec in sorted(decimals_present):
             parent_int = int(dec)
-            if parent_int in integers_present:
-                # Chapters ending in .5 are usually volume specials/omake, not partial split chapters.
-                fractional_part = round(dec % 1.0, 4)
-                is_half_chapter = (fractional_part == 0.5)
-
-                full_chapters = num_to_ch.get(float(parent_int), [])
-                fractional_chapters = num_to_ch.get(dec, [])
-
-                if is_half_chapter:
-                    if check_mode != "image":
-                        # In name-based checking mode, skip .5 volume specials
-                        continue
-                    else:
-                        # In visual mode, verify artwork similarity
-                        half_checks_done += 1
-                        if progress_callback:
-                            first_last_or_25th = half_checks_done in (1, half_checks_total) or half_checks_done % 25 == 0
-                            progress_callback(
-                                f"Visually checking .5 chapters {half_checks_done}/{half_checks_total}: "
-                                f"{series_display} {dec:g} against Chapter {parent_int}",
-                                "HASH" if first_last_or_25th else "PROGRESS",
-                            )
-                        is_visual_duplicate = False
-                        if full_chapters and fractional_chapters:
-                            pa = full_chapters[0].file_path
-                            pb = fractional_chapters[0].file_path
-                            if pa and pb and os.path.exists(pa) and os.path.exists(pb):
-                                try:
-                                    from src.image_hasher import verify_chapter_similarity
-                                    match, dist, expl = verify_chapter_similarity(pa, pb)
-                                    if match:
-                                        is_visual_duplicate = True
-                                except Exception:
-                                    pass
-                        if not is_visual_duplicate:
-                            continue
-                        verified_halves.add(dec)
-
-                splits_by_parent[parent_int].append(dec)
+            if parent_int not in integers_present:
+                continue
+            if not visual and round(dec % 1.0, 4) == 0.5:
+                # By name, .5 chapters are treated as volume specials/omake, not splits.
+                continue
+            splits_by_parent[parent_int].append(dec)
 
         for parent_int in sorted(splits_by_parent):
             split_nums = splits_by_parent[parent_int]
             full_chapters = num_to_ch.get(float(parent_int), [])
             split_chapters = [c for dec in split_nums for c in num_to_ch.get(dec, [])]
+            verification = ""
+            if visual:
+                kept_splits: List[ChapterItem] = []
+                matched_wholes: set = set()
+                entries: List[Tuple[str, str]] = []
+                for split in split_chapters:
+                    found = find_container(
+                        split, full_chapters, series_display, f"{split.chapter_num:g}", f"Chapter {parent_int}", "split"
+                    )
+                    if not found:
+                        continue
+                    whole, expl = found
+                    kept_splits.append(split)
+                    matched_wholes.add(id(whole))
+                    entries.append((f"{split.chapter_num:g}", expl))
+                if not kept_splits:
+                    continue
+                full_chapters = [c for c in full_chapters if id(c) in matched_wholes]
+                split_chapters = kept_splits
+                split_nums = sorted({c.chapter_num for c in kept_splits})
+                verification = _verification_note(entries)
+
             listed = ", ".join(f"{dec:g}" for dec in split_nums)
             noun = "Sub-chapter" if len(split_nums) == 1 else "Sub-chapters"
             verb = "coexists" if len(split_nums) == 1 else "coexist"
@@ -241,10 +304,7 @@ def detect_manga_partials(
                     issue_id=f"part_{uuid.uuid4().hex[:8]}",
                     series_name=series_display,
                     issue_type="fractional_overlap",
-                    description=(
-                        f"{noun} {listed} {verb} with consolidated Chapter {parent_int}."
-                        + (" [Visual Verification: Confirmed duplicate artwork]" if any(d in verified_halves for d in split_nums) else "")
-                    ),
+                    description=f"{noun} {listed} {verb} with consolidated Chapter {parent_int}.{verification}",
                     affected_items=[c.to_dict() for c in (full_chapters + split_chapters)]
                 )
             )
@@ -252,43 +312,66 @@ def detect_manga_partials(
         # 3. Low page count ratio compared to duplicate releases.
         # One card per chapter: the longest release first, so the short ones can be compared with it.
         for ch_num, ch_list in num_to_ch.items():
-            if len(ch_list) > 1:
-                max_pages = max(c.page_count for c in ch_list)
-                if max_pages >= 10:
-                    short = [c for c in ch_list if c.page_count > 0 and (c.page_count / max_pages) < min_page_ratio]
-                    if not short:
-                        continue
-                    short_ids = {id(c) for c in short}
-                    others = sorted((c for c in ch_list if id(c) not in short_ids), key=lambda c: -c.page_count)
-                    companion = others[0]
-                    if len(short) == 1:
-                        description = (
-                            f"Chapter '{short[0].raw_name}' has only {short[0].page_count} pages, "
-                            f"while companion release '{companion.raw_name}' has {max_pages} pages."
-                        )
-                    else:
-                        listed = ", ".join(f"'{c.raw_name}' ({c.page_count} pages)" for c in short)
-                        description = (
-                            f"Chapters {listed} have far fewer pages than companion release "
-                            f"'{companion.raw_name}' ({max_pages} pages)."
-                        )
-                    affected = []
-                    for c in others + short:
-                        item = c.to_dict()
-                        if id(c) in short_ids:
-                            item["partial_role"] = "short"
-                        elif c.page_count == max_pages:
-                            item["partial_role"] = "full"
-                        affected.append(item)
-                    issues.append(
-                        PartialIssue(
-                            issue_id=f"part_{uuid.uuid4().hex[:8]}",
-                            series_name=series_display,
-                            issue_type="low_page_count",
-                            description=description,
-                            affected_items=affected,
-                        )
+            short = short_releases(ch_list)
+            if not short:
+                continue
+            short_ids = {id(c) for c in short}
+            others = sorted((c for c in ch_list if id(c) not in short_ids), key=lambda c: -c.page_count)
+            verification = ""
+            if visual:
+                kept_short: List[ChapterItem] = []
+                entries = []
+                for c in short:
+                    found = find_container(
+                        c, others, series_display, f"{ch_num:g} ('{c.raw_name}')",
+                        "the longer release of the same chapter", "partial copy",
                     )
+                    if found:
+                        kept_short.append(c)
+                        entries.append((f"'{c.raw_name}'", found[1]))
+                if not kept_short:
+                    continue
+                short = kept_short
+                short_ids = {id(c) for c in short}
+                verification = _verification_note(entries)
+
+            max_pages = max(c.page_count for c in ch_list)
+            companion = others[0]
+            if len(short) == 1:
+                description = (
+                    f"Chapter '{short[0].raw_name}' has only {short[0].page_count} pages, "
+                    f"while companion release '{companion.raw_name}' has {max_pages} pages."
+                )
+            else:
+                listed = ", ".join(f"'{c.raw_name}' ({c.page_count} pages)" for c in short)
+                description = (
+                    f"Chapters {listed} have far fewer pages than companion release "
+                    f"'{companion.raw_name}' ({max_pages} pages)."
+                )
+            affected = []
+            for c in others + short:
+                item = c.to_dict()
+                if id(c) in short_ids:
+                    item["partial_role"] = "short"
+                elif c.page_count == max_pages:
+                    item["partial_role"] = "full"
+                affected.append(item)
+            issues.append(
+                PartialIssue(
+                    issue_id=f"part_{uuid.uuid4().hex[:8]}",
+                    series_name=series_display,
+                    issue_type="low_page_count",
+                    description=description + verification,
+                    affected_items=affected,
+                )
+            )
+
+    if visual and stats["total"]:
+        log(
+            f"Partials visual check: kept {stats['kept']} of {stats['total']} releases; "
+            f"dropped {stats['different']} with different artwork and {stats['unreadable']} unreadable.",
+            "SUCCESS" if stats["kept"] else "WARN",
+        )
 
     return issues
 

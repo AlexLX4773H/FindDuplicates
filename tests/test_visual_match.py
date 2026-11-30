@@ -216,6 +216,115 @@ def test_extra_pages_lower_the_ratio():
         assert not no_match, expl_bad  # 20/34 = 59%
 
 
+def test_split_pages_are_found_inside_the_whole_chapter():
+    from src.image_hasher import verify_pages_contained
+
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        whole = root / "Chapter 7"
+        part = root / "Chapter 7.1"
+        omake = root / "Chapter 7.1 Omake"
+        _work(whole, list(range(20)))
+        _work(part, list(range(6)))
+        _work(omake, [900])
+
+        contained, dist, expl = verify_pages_contained(str(part), str(whole))
+        assert contained, expl
+        assert dist <= 12
+        assert "6/6 pages found in the whole chapter (100%)" in expl, expl
+
+        # The duplicate rule counts against the longer release, so 6 of 20 pages fails it.
+        same, _dist, _expl = verify_chapter_similarity(str(part), str(whole))
+        assert not same
+
+        not_contained, _dist, expl_bad = verify_pages_contained(str(omake), str(whole))
+        assert not not_contained, expl_bad
+        assert "0/1 pages found" in expl_bad, expl_bad
+
+
+def _chapter_item(series: str, num: float, folder: Path, pages: int):
+    from src.models import ChapterItem
+
+    return ChapterItem(
+        raw_name=folder.name, series_name=series, chapter_num=num, chapter_raw=f"{num:g}",
+        page_count=pages, file_path=str(folder), is_archive=False,
+    )
+
+
+def test_name_and_hash_partials_keep_only_splits_with_matching_pages():
+    from src.detector import detect_manga_partials
+
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        layout = {
+            5.0: list(range(500, 514)),
+            5.1: [900],  # one-page omake, unrelated art
+            7.0: list(range(700, 720)),
+            7.1: list(range(700, 710)) + [950],  # first half plus a credits page
+            7.2: list(range(710, 720)),
+            7.3: [960, 961],  # omake
+            12.0: list(range(1200, 1212)),
+            12.5: list(range(1200, 1206)),  # a real half chapter
+        }
+        chapters = []
+        for num, seeds in layout.items():
+            folder = root / f"Chapter {num:g}"
+            _work(folder, seeds)
+            chapters.append(_chapter_item("Siscon Test", num, folder, len(seeds)))
+
+        logs = []
+        issues = detect_manga_partials(chapters, check_mode="image", progress_callback=lambda m, l="HASH": logs.append((m, l)))
+        cards = {round(i.affected_items[0]["chapter_num"]): i for i in issues if i.issue_type == "fractional_overlap"}
+        assert set(cards) == {7, 12}, [i.description for i in issues]
+
+        seven = cards[7]
+        assert [it["chapter_num"] for it in seven.affected_items] == [7.0, 7.1, 7.2]
+        assert "7.1, 7.2" in seven.description and "7.3" not in seven.description
+        assert "[Visual Verification:" in seven.description
+        assert [it["chapter_num"] for it in cards[12].affected_items] == [12.0, 12.5]
+
+        assert any("5.1" in m and "different artwork" in m and l == "WARN" for m, l in logs), logs
+        assert any(m.startswith("Partials visual check:") for m, _ in logs), logs
+
+        # Name checks are unchanged: every sub-chapter is reported, .5 chapters are skipped.
+        by_name = {round(i.affected_items[0]["chapter_num"]): i for i in detect_manga_partials(chapters, check_mode="name")
+                   if i.issue_type == "fractional_overlap"}
+        assert set(by_name) == {5, 7}
+        assert "7.1, 7.2, 7.3" in by_name[7].description
+
+
+def test_name_and_hash_low_page_count_needs_matching_pages():
+    from src.detector import detect_manga_partials
+
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        full = root / "Chapter 46_a1b2c3"
+        subset = root / "Chapter 46 - preview cut"
+        unrelated = root / "Chapter 46 - other series"
+        _work(full, list(range(4600, 4610)))
+        _work(subset, list(range(4600, 4605)))
+        _work(unrelated, list(range(4700, 4704)))
+        chapters = [
+            _chapter_item("Stepmother Friends", 46.0, full, 10),
+            _chapter_item("Stepmother Friends", 46.0, subset, 5),
+            _chapter_item("Stepmother Friends", 46.0, unrelated, 4),
+        ]
+
+        issues = [i for i in detect_manga_partials(chapters, check_mode="image") if i.issue_type == "low_page_count"]
+        assert len(issues) == 1, [i.description for i in issues]
+        items = issues[0].affected_items
+        assert [it["raw_name"] for it in items] == [full.name, subset.name]
+        assert [it["partial_role"] for it in items] == ["full", "short"]
+        assert "[Visual Verification:" in issues[0].description
+
+        only_unrelated = [i for i in detect_manga_partials([chapters[0], chapters[2]], check_mode="image")
+                          if i.issue_type == "low_page_count"]
+        assert only_unrelated == []
+
+        by_name = [i for i in detect_manga_partials(chapters, check_mode="name") if i.issue_type == "low_page_count"]
+        assert [it["raw_name"] for it in by_name[0].affected_items] == [full.name, subset.name, unrelated.name]
+
+
 if __name__ == "__main__":
     test_visual_scan_drops_name_only_collisions()
     test_visual_similarity_ignores_chapter_names()

@@ -68,7 +68,12 @@ def run_manga_job(args, cfg):
     else:
         print("[*] Running intra-series detection...")
         duplicates = detect_manga_duplicates(chapters)
-        partials = detect_manga_partials(chapters, min_page_ratio=cfg.get("detection", {}).get("min_page_ratio", 0.60), check_mode=args.by)
+        partials = detect_manga_partials(
+            chapters,
+            min_page_ratio=cfg.get("detection", {}).get("min_page_ratio", 0.60),
+            check_mode=args.by,
+            progress_callback=lambda msg, lvl="INFO": print(f"[{lvl}] {msg}"),
+        )
         if args.by == "image":
             print("[*] Running image perceptual hash verification on duplicate chapter candidates...")
             duplicates = retain_visual_matches(

@@ -304,6 +304,23 @@ def compare_page_sets(
             f"Visual mismatch: at most {possible}/{total} pages can match, needs {needed_pct}%",
         )
 
+    dists = _pair_pages(ints_a, ints_b, threshold)
+    matched = len(dists)
+    ratio = matched / total
+    median = dists[len(dists) // 2] if dists else 999
+    summary = f"{matched}/{total} pages match ({matched * 100 // total}%)"
+    if matched >= required:
+        return True, ratio, median, f"Visual match verified: {summary}, Hamming distance: {median}"
+    return False, ratio, median, f"Visual mismatch: {summary}, needs {needed_pct}%"
+
+
+def _pair_pages(
+    ints_a: List[Tuple[int, int]], ints_b: List[Tuple[int, int]], threshold: int
+) -> List[int]:
+    """
+    Pair (index, hash) pages one to one, closest first, within threshold.
+    Returns the distances of the paired pages in ascending order.
+    """
     close: List[Tuple[int, int, int]] = []
     for i, a in ints_a:
         for j, b in ints_b:
@@ -321,12 +338,36 @@ def compare_page_sets(
         used_a.add(i)
         used_b.add(j)
         dists.append(dist)
+    return dists
 
-    matched = len(dists)
-    ratio = matched / total
+
+def pages_contained(
+    part_hashes: List[Optional[str]],
+    whole_hashes: List[Optional[str]],
+    threshold: int = PAGE_HAMMING_THRESHOLD,
+    min_ratio: float = MIN_PAGE_MATCH_RATIO,
+) -> Tuple[bool, float, int, str]:
+    """
+    Whether a partial release's pages are inside a fuller release.
+    Pages pair one to one as in compare_page_sets, but the share is counted
+    against the partial's own pages, so a short split of a long chapter can pass.
+    Unreadable pages of the partial count as unmatched.
+    Returns: (is_contained, found share, median distance of paired pages, explanation)
+    """
+    total = len(part_hashes or [])
+    ints_a = [(i, value) for i, value in enumerate(_hash_int(h) for h in part_hashes or []) if value is not None]
+    ints_b = [(j, value) for j, value in enumerate(_hash_int(h) for h in whole_hashes or []) if value is not None]
+    if not ints_a or not ints_b:
+        return False, 0.0, 999, _UNREADABLE
+
+    needed_pct = round(min_ratio * 100)
+    required = _required_matches(total, min_ratio)
+    dists = _pair_pages(ints_a, ints_b, threshold)
+    found = len(dists)
+    ratio = found / total
     median = dists[len(dists) // 2] if dists else 999
-    summary = f"{matched}/{total} pages match ({matched * 100 // total}%)"
-    if matched >= required:
+    summary = f"{found}/{total} pages found in the whole chapter ({found * 100 // total}%)"
+    if found >= required:
         return True, ratio, median, f"Visual match verified: {summary}, Hamming distance: {median}"
     return False, ratio, median, f"Visual mismatch: {summary}, needs {needed_pct}%"
 
@@ -349,6 +390,24 @@ def verify_chapter_similarity(path_a: str, path_b: str, threshold: int = PAGE_HA
         return False, 999, _UNREADABLE
     match, _ratio, dist, expl = compare_page_sets(pages_a, pages_b, threshold)
     return match, dist, expl
+
+
+def verify_pages_contained(part_path: str, whole_path: str, threshold: int = PAGE_HAMMING_THRESHOLD) -> Tuple[bool, int, str]:
+    """
+    Check that at least 60% of a partial release's pages appear in the whole release.
+    Used for split chapters (10.1 inside Chapter 10) and short releases of one chapter.
+    Page hashes come from the cache when the files are unchanged.
+    Returns: (is_contained, hamming_distance, explanation)
+    """
+    if not HAS_IMAGE_DEPS:
+        return False, 999, _NO_DEPS
+
+    part_pages = page_hashes(part_path)
+    whole_pages = page_hashes(whole_path)
+    if not part_pages or not whole_pages:
+        return False, 999, _UNREADABLE
+    contained, _ratio, dist, expl = pages_contained(part_pages, whole_pages, threshold)
+    return contained, dist, expl
 
 
 def _union_clusters(
